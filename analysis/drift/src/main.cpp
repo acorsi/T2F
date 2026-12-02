@@ -221,6 +221,8 @@ static void read_config(ConfigFile& c, RunParams& R, DetectorConfig& cfg, PadPla
     to.tau_dmin     = c.get_double("table_tau_dmin", 2.0);
     to.tau_Rref     = c.get_int   ("table_tau_Rref", 12);
     to.ignore       = c.get_string("ignore",         "");
+    // inter-pad : 0 = tuiles jointives (inter-pad integre au pad) ; 1 = potentiel interpole lineairement sur l'inter-pad
+    to.inter_pad_model = c.get_int("inter_pad_model", 0);
 
     // une cle jamais lue = faute de frappe : on s'arrete
     c.check_unused();
@@ -231,6 +233,8 @@ static void read_config(ConfigFile& c, RunParams& R, DetectorConfig& cfg, PadPla
     if (to.tau_tol < 0.0 || to.tau_dmin < 0.0)   throw std::runtime_error("table_tau_tol et table_tau_dmin doivent etre >= 0");
     if (to.tau_Rref < 2 || to.tau_Rref > 32)     throw std::runtime_error("table_tau_Rref doit etre entre 2 et 32");
     if (to.n_img < 1)                            throw std::runtime_error("table_n_img doit etre >= 1");
+    if (to.inter_pad_model != 0 && to.inter_pad_model != 1)
+                                                 throw std::runtime_error("inter_pad_model doit etre 0 (tuiles jointives) ou 1 (interpolation lineaire sur l'inter-pad)");
     if (to.kappa < 0.0 || (to.kappa > 0.0 && to.kappa < 1.0))
                                                  throw std::runtime_error("table_kappa doit etre 0 (grille uniforme) ou >= 1");
     if (to.step_cap < 0.0 || to.acc_tol < 0.0)   throw std::runtime_error("table_step_cap et table_acc_tol doivent etre >= 0");
@@ -636,6 +640,8 @@ int main(int argc, char* argv[]) {
     writer.write_attribute<double>("/metadata", "z_anode",     (cfg.dkg + cfg.dga));
     writer.write_attribute<double>("/metadata", "pad_size",    pParam.pad_size);
     writer.write_attribute<double>("/metadata", "inter_pad",   pParam.inter_pad);
+    writer.write_attribute<int>   ("/metadata", "inter_pad_model", topt.inter_pad_model);
+    writer.write_attribute<double>("/metadata", "table_w_gap", D.tp.w_gap);   // largeur utilisee dans la table (cm) ; 0 = tuiles jointives
     writer.write_attribute<double>("/metadata", "r_active",    pParam.r_active);
     writer.write_attribute<double>("/metadata", "r_quinconce", pParam.r_quinconce);
     writer.write_attribute<double>("/metadata", "r_transition",pParam.r_transition);
@@ -740,8 +746,13 @@ int main(int argc, char* argv[]) {
         "ux = sin(theta) cos(phi) ; uy = cos(theta) si emission_axis = Y, sinon sin(theta) sin(phi) ; "
         "uz = cos(theta) si emission_axis = Z, sinon sin(theta) sin(phi) ; "
         "x = vertex_x + s ux ; y = s uy ; z = vertex_z + s uz (theta, phi du groupe /H ou /L)");
+    writer.write_attribute_string("/metadata", "event_angle_description",
+				  "groupe /event/angle : angle (rad) lu dans le fichier d'input ; la direction de L est la direction opposee a H "
+				  "ecartee de (pi - angle) autour de cette direction, avec un azimut tire uniformement");
     
     for (const std::string &frag : {"/H", "/L"}) {
+      writer.add_dataset<int32_t>   (frag + "/Z");
+      writer.add_dataset<int32_t>   (frag + "/A");
       writer.add_dataset<float>     (frag + "/KE");
       writer.add_dataset<float>     (frag + "/theta");
       writer.add_dataset<float>     (frag + "/phi");
@@ -751,7 +762,8 @@ int main(int argc, char* argv[]) {
     writer.add_dataset<float>("/vertex/x");
     writer.add_dataset<float>("/vertex/y");
     writer.add_dataset<float>("/vertex/z");
-
+    writer.add_dataset<float>("/event/angle");
+    
     // geometrie de tous les pads du detecteur (meme contenu que my_pad.txt, en double) : le fichier est autonome
     {
         const std::vector<Pad>& pl = plane.pads();
@@ -819,19 +831,25 @@ int main(int argc, char* argv[]) {
 
         auto t0 = std::chrono::steady_clock::now();
 
+        auto H_Z = reader.read_chunk<int32_t>("/H/Z", start, count);
+        auto H_A = reader.read_chunk<int32_t>("/H/A", start, count);
         auto H_KE = reader.read_chunk<double>("/H/KE", start, count);
+        auto L_Z = reader.read_chunk<int32_t>("/L/Z", start, count);
+        auto L_A = reader.read_chunk<int32_t>("/L/A", start, count);
         auto L_KE = reader.read_chunk<double>("/L/KE", start, count);        
         auto H_trace = reader.read_vlen_chunk("/H/raw_trace", start, count);
         auto L_trace = reader.read_vlen_chunk("/L/raw_trace", start, count);
+        auto ev_angle_in = reader.read_chunk<double>("/event/angle", start, count);
 
         auto t1 = std::chrono::steady_clock::now();
 
 	std::vector<float> H_KEf(count);
         std::vector<float> H_theta(count), H_phi(count);
         std::vector<float> V_x(count), V_y(count), V_z(count);
+	std::vector<float> ev_angle(count) ;        
         std::vector<float> L_KEf(count);
         std::vector<float> L_theta(count), L_phi(count);
-
+	
         std::vector<std::vector<float>> H_dE(count);
         std::vector<int32_t> P_event_id(count), P_phase(count), P_nghost(count);
         std::vector<std::vector<float>> P_pq(count), P_pqn(count);
@@ -852,8 +870,10 @@ int main(int argc, char* argv[]) {
             in.L = { merge_trace(L_trace[i], n_merge), 0, 0, 0 };
 
             EventOutput out;
-            procs[tid].process(in, out);
-
+	    //procs[tid].process(in, out);
+	    procs[tid].process(in, out,  ev_angle_in[i]);
+            ev_angle[i] = (float)ev_angle_in[i];
+            
             // trace hors du volume de derive : cathode (z < 0) ou grille (la trace est alors coupee a z = dkg)
             if (frag_mask & 1) {
                 if (out.H.z.size() < in.H.raw_trace.size()) ++n_grid;
@@ -883,7 +903,7 @@ int main(int argc, char* argv[]) {
             //                           out.L.n_electrons, out.L.sigma_T, out.L.sigma_L,
             //                           cfg, qt_bufs[tid]);
 
-	    H_KEf[i] = (float)H_KE[i];
+            H_KEf[i] = (float)H_KE[i];
             H_theta[i] = (float)out.H.dir.theta; H_phi[i] = (float)out.H.dir.phi;
             // le vertex est commun a H et L (garantie du Processor) ; on le verifie avant de n'en ecrire qu'un
             if (out.H.vx != out.L.vx || out.H.vy != out.L.vy || out.H.vz != out.L.vz) {
@@ -932,15 +952,20 @@ int main(int argc, char* argv[]) {
                       << n_grid << " trace(s) coupee(s) a la grille (z >= dkg ; voxels suivants ignores)" << coul(C_FIN) << "\n";
         }
 
-	writer.write_chunk<float>("/H/KE", H_KEf, start);
-        writer.write_chunk<float> ("/H/theta", H_theta, start);
-        writer.write_chunk<float> ("/H/phi",   H_phi,   start);
         writer.write_chunk<float> ("/vertex/x", V_x, start);
         writer.write_chunk<float> ("/vertex/y", V_y, start);
         writer.write_chunk<float> ("/vertex/z", V_z, start);
+        writer.write_chunk<float>("/event/angle", ev_angle, start);
+        
+	writer.write_chunk<int32_t>("/H/Z", H_Z, start);        
+	writer.write_chunk<int32_t>("/H/A", H_A, start);        
+	writer.write_chunk<float>("/H/KE", H_KEf, start);
+        writer.write_chunk<float> ("/H/theta", H_theta, start);
+        writer.write_chunk<float> ("/H/phi",   H_phi,   start);
+	timed_vlen<float> (writer, "/H/dE",  H_dE,  start);
 
-        timed_vlen<float> (writer, "/H/dE",  H_dE,  start);
-
+	writer.write_chunk<int32_t>("/L/Z", L_Z, start);        
+	writer.write_chunk<int32_t>("/L/A", L_A, start);        
 	writer.write_chunk<float>("/L/KE", L_KEf, start);        
         writer.write_chunk<float> ("/L/theta", L_theta, start);
         writer.write_chunk<float> ("/L/phi",   L_phi,   start);

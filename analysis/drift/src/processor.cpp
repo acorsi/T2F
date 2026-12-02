@@ -12,8 +12,7 @@ void Processor::reseed(uint64_t seed) {
 }
 
 void Processor::draw_vertex(double& va, double& vb) {
-    // type1 : (vx, vy) dans le plan XY
-    // type2 : (vx, vz) dans le plan XZ (vertex en y=0)
+    // (vx, vz) dans le plan XZ (vertex en y=0)
     std::uniform_real_distribution<double> dist(-m_cfg.vertex_r_max,
                                                  m_cfg.vertex_r_max);
     double r = m_cfg.vertex_r_max;
@@ -82,16 +81,17 @@ void Processor::build_trace(const FragmentInput& frag_in,
     }
 }
 
-void Processor::process(const EventInput&  in,
-                               EventOutput& out,
-                         std::optional<Direction> dir_H,
-                         std::optional<Direction> dir_L)
-{
+void Processor::process(const EventInput& in, EventOutput& out, double angle_rad){
     double va, vb;
     draw_vertex(va, vb);
 
-    Direction dH = dir_H.value_or(draw_direction(m_rng));
-    Direction dL = dir_L.value_or(dH.opposite());
+
+    Direction dH = draw_direction(m_rng);
+
+    std::uniform_real_distribution<double> dist_psi(0.0, 2.0 * M_PI);
+    double psi   = dist_psi(m_rng);
+    double alpha = M_PI - angle_rad;   // angle_rad = pi pour dos a dos 
+    Direction dL = opposite_with_deviation(dH, m_cfg.emission_axis, alpha, psi);
 
     out.H.vx = va; out.H.vy = 0.0; out.H.vz = m_cfg.dkg / 2.0 + vb;
     out.L.vx = va; out.L.vy = 0.0; out.L.vz = m_cfg.dkg / 2.0 + vb;

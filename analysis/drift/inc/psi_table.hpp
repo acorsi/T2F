@@ -41,6 +41,10 @@ struct TableParams {
     int    n_img;      // images de la série
     int    m_cells;    // cellules par demi-pad
     double r_src;      // rayon de la source (cm)
+
+    // --- inter-pad ---
+    double w_gap;      // largeur de l'inter-pad dans le modele d'interpolation lineaire (cm) ;
+                       // 0 = tuiles jointives (inter_pad_model = 0), voir cell_weight_box
 };
 
 // Grille (u,v) de chaque noeud en d : pas step[k] et nombre de noeuds nk[k] (u_i = i * step[k]).

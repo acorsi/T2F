@@ -68,7 +68,26 @@ struct PsiParams {
     int    m_max;     //                 ... à m_max
     int    n_out;     // nombre de noeuds en u et en v (quart de plan)
     double step_out;  // pas des noeuds de sortie (cm) : u_i = i*step_out
+    double w_gap;     // largeur de l'inter-pad (cm) dans le modele d'interpolation lineaire ;
+                      // 0 = tuiles jointives (calcul d'origine, identique bit a bit)
 };
+
+// ---------------------------------------------------------------------------
+// Inter-pad (inter_pad_model = 1) : sur l'isolant entre deux pads, le potentiel de ponderation
+// a l'anode est interpole lineairement de 1 (bord du pad) a 0 (bord du voisin). En 1D ce
+// trapeze est exactement la moyenne d'un creneau de largeur pitch decale uniformement dans
+// [-w/2, w/2] ; en 2D, produit des deux directions. Le probleme etant lineaire et invariant par
+// translation (grille, images), cela vaut a toutes les hauteurs h :
+//     phi_gap = moyenne des phi_jointif decales   =>   psi_gap = phi_jointif (x) (gaussienne (x) creneau w)
+// La moyenne sur le decalage passe donc entierement dans les poids du lissage lateral.
+//
+// cell_weight_box : integrale sur [bas, haut] d'une gaussienne de centre u et d'ecart-type sigma,
+// moyennee sur un decalage uniforme du centre dans [-w/2, w/2] :
+//     (sigma/w) [ G((haut-u+w/2)/sigma) - G((haut-u-w/2)/sigma) - G((bas-u+w/2)/sigma) + G((bas-u-w/2)/sigma) ]
+// avec G(t) = t Phi(t) + phi(t), primitive de Phi (loi normale reduite).
+// w <= 0 : Phi((haut-u)/sigma) - Phi((bas-u)/sigma).
+// ---------------------------------------------------------------------------
+double cell_weight_box(double bas, double haut, double u, double sigma, double w);
 
 // Nombre de points en tau
 inline int psi_n_tau(const PsiParams& P) { return P.m_max - P.m_min + 1; }

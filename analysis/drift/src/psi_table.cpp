@@ -158,6 +158,7 @@ PsiTable::PsiTable(const TableParams& tp)
         P.m_max    = m_max;
         P.n_out    = m_nk[k];
         P.step_out = m_step[k];
+        P.w_gap    = m_tp.w_gap;
         build_psi(src, P, psi);
 
         const size_t taille_d = (size_t)m_nk[k] * m_nk[k] * n_tau;

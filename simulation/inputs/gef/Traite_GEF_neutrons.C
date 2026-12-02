@@ -287,9 +287,9 @@ int main(int argc, char* argv[]) {
         //if(n1==0|| n2==0)cerr<<"Fragments :"<<FF1_post.Mag()-FF1_post_gef.Mag()<<" "<<Eex1<<"; "<<FF2_post.Mag()-FF2_post_gef.Mag()<<" "<<Eex2<<endl;
         //cout<<"check "<<check.Px()<<" "<<check.Py()<<" "<<check.Pz()<<" "<<check.M()<<" "<<Eexc<<" "<<gef_masses::GetNuclearMassMeV_fromBE(98,252)-gef_masses::GetNuclearMassMeV_fromBE(Z1,a1)-gef_masses::GetNuclearMassMeV_fromBE(Z2,a2)<<" "<<tke<<endl;
         //
-        double KE1_reco = FF1_post.E() - FF1_post.M();
-        double KE2_reco = FF2_post.E() - FF2_post.M();
-        if( abs(KE1_reco - KE1)>5||abs(KE2_reco - KE2)>5) cerr << "Delta KE = " << KE1_reco - KE1 <<" or "<<KE2_reco - KE2 << " MeV\n";
+	/* double KE1_reco = FF1_post.E() - FF1_post.M(); */
+	/* double KE2_reco = FF2_post.E() - FF2_post.M(); */
+	//        if( abs(KE1_reco - KE1)>3||abs(KE2_reco - KE2)>3) cerr << "Delta KE = " << KE1_reco - KE1 <<" or "<<KE2_reco - KE2 << " MeV\n";
         h->Fill(((FF1_pre.Vect()).Angle(FF2_pre.Vect())-(FF1_post.Vect()).Angle(FF2_post.Vect()))/ M_PI * 180.0);
         h2->Fill(n1+n2,((FF1_pre.Vect()).Angle(FF2_pre.Vect())-(FF1_post.Vect()).Angle(FF2_post.Vect()))/ M_PI * 180.0);
 

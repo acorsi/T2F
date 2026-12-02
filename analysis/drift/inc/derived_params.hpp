@@ -24,6 +24,7 @@
 #include "detector.hpp"
 #include "pad_geometry.hpp"
 #include "psi_table.hpp"
+#include "psi_builder.hpp"      // cell_weight_box (modele d'inter-pad)
 
 // Options de la table lues dans le fichier d'input (0 = automatique)
 struct TableOptions {
@@ -42,9 +43,11 @@ struct TableOptions {
     double      acc_tol;       // tolerance du controle de la table (charge finale par pad et somme des pads) ; 0 = pas de controle
     double      reach_tol;     // perte toleree par la coupure de portee (fraction de la charge d'un voxel, par bin) ; 0 = pas de controle
     std::string ignore;        // identifiants de controles a ignorer, separes par des virgules
+    int         inter_pad_model; // 0 : tuiles jointives (inter-pad integre au pad) ; 1 : potentiel interpole
+                                 //     lineairement sur l'inter-pad (largeur inter_pad), voir cell_weight_box
 
     TableOptions()
-        : n_d(20), n_img(20), m_cells(0), step_out(0.0), r_src(0.0), max_table_mb(500.0), R(0), tau_tol(0.005), tau_dmin(2.0), tau_Rref(12), kappa(3.0), step_cap(0.0), acc_tol(1.0e-3), reach_tol(1.0e-5) {}
+        : n_d(20), n_img(20), m_cells(0), step_out(0.0), r_src(0.0), max_table_mb(500.0), R(0), tau_tol(0.005), tau_dmin(2.0), tau_Rref(12), kappa(3.0), step_cap(0.0), acc_tol(1.0e-3), reach_tol(1.0e-5), inter_pad_model(0) {}
 };
 
 struct DerivedParams {
@@ -201,6 +204,8 @@ inline DerivedParams derive_params(const DetectorConfig& cfg, const PadPlanePara
     tp.R     = D.R;
     tp.dtau  = D.dtau;
     tp.tau_max_ns = D.tau_max_ns;
+    // inter-pad : 0 = tuiles jointives (calcul d'origine) ; 1 = interpolation lineaire sur la largeur inter_pad
+    tp.w_gap = (opt.inter_pad_model == 1) ? pp.inter_pad : 0.0;
 
     // cellules de la source (cote a/m_cells). Le profil temporel de Psi pres d'un bord de pad varie sur
     // l'echelle de l'etalement transverse minimal sigma_gap = DT_ga sqrt(g) (diffusion dans le gap seul) :
@@ -262,7 +267,7 @@ inline DerivedParams derive_params(const DetectorConfig& cfg, const PadPlanePara
 
     // --- portee : doit couvrir la tuile + le nuage d'electrons a la grille ---
     const double sigma_max = std::sqrt(cfg.DT_kg * cfg.DT_kg * cfg.dkg + cfg.DT_ga * cfg.DT_ga * g);
-    const double reach_min = D.a + 4.0 * sigma_max;
+    const double reach_min = D.a + 0.5 * tp.w_gap + 4.0 * sigma_max;   // w_gap : la reponse deborde de w/2
     if (D.reach_cm < reach_min) {
         std::ostringstream s;
         s << "portee d'induction " << D.reach_cm << " cm (reach_pitch = " << pp.reach_pitch
@@ -472,6 +477,14 @@ inline std::string grid_description(const TableParams& tp) {
     return s.str();
 }
 
+// description du modele d'inter-pad (affichage)
+inline std::string inter_pad_text(const TableParams& tp) {
+    std::ostringstream s;
+    if (tp.w_gap > 0.0) s << "1 : interpolation lineaire sur l'inter-pad, w = " << tp.w_gap * 10.0 << " mm";
+    else                s << "0 : tuiles jointives (inter-pad integre au pad)";
+    return s.str();
+}
+
 inline void print_derived(const DerivedParams& D, const DetectorConfig& cfg) {
     std::cout << "\n--- Parametres derives ---\n"
               << "pitch              = " << D.pitch * 10.0 << " mm    gap = " << cfg.dga * 10.0 << " mm\n"
@@ -483,6 +496,7 @@ inline void print_derived(const DerivedParams& D, const DetectorConfig& cfg) {
               << "noeuds u,v         : " << grid_description(D.tp) << "\n"
               << "source phi         : m_cells = " << D.tp.m_cells << "    r_src = " << D.tp.r_src
               << " cm    n_img = " << D.tp.n_img << "    n_d = " << D.tp.n_d << "\n"
+              << "modele d'inter-pad = " << inter_pad_text(D.tp) << "\n"
               << "portee d'induction = " << D.reach_cm << " cm\n"
               << "table estimee      = " << D.table_mb << " Mo\n"
               << "n_bins             = " << D.n_bins << "    (queue du signal : " << D.tau_tail_ns << " ns)\n\n";
@@ -517,8 +531,13 @@ inline double table_accuracy_error(const PsiTable& t, const DerivedParams& D, do
             for (int j = 0; j < 6; ++j) {
                 double u = std::fabs(a + off[i]), v = std::fabs(a + off[j]);   // off = -a : le centre (u = 0)
                 t.psi_vector(u, v, d, &vec[0]);
-                double ex = (normal_cdf((a - u) / s) - normal_cdf((-a - u) / s))
-                          * (normal_cdf((a - v) / s) - normal_cdf((-a - v) / s));
+                double ex;
+                if (tp.w_gap > 0.0)
+                    // modele d'inter-pad : creneau moyenne sur [-w/2, w/2] (trapeze), convolue par la gaussienne
+                    ex = cell_weight_box(-a, a, u, s, tp.w_gap) * cell_weight_box(-a, a, v, s, tp.w_gap);
+                else
+                    ex = (normal_cdf((a - u) / s) - normal_cdf((-a - u) / s))
+                       * (normal_cdf((a - v) / s) - normal_cdf((-a - v) / s));
                 double e = std::fabs(vec[nt - 1] - ex);
                 if (e > worst) worst = e;
             }

@@ -16,33 +16,59 @@ int fold(int j) {
     return (j >= 0) ? j : -j - 1;
 }
 
+// Loi normale reduite : fonction de repartition (forme erfc, precise dans la queue gauche)
+// et densite. Utilisees seulement par cell_weight_box (w > 0).
+double phi_cdf(double t) {
+    return 0.5 * std::erfc(-t * 0.70710678118654752);
+}
+double phi_pdf(double t) {
+    return 0.39894228040143267794 * std::exp(-0.5 * t * t);
+}
+// G(t) = t Phi(t) + phi(t) : primitive de Phi
+double G_prim(double t) {
+    return t * phi_cdf(t) + phi_pdf(t);
+}
+
 // Poids de la convolution gaussienne 1D.
 // Pour chaque noeud de sortie i (position u_i = i*step_out), on garde la liste
 // des cellules sources j (indices complets, positifs et négatifs) situées à
 // moins de 5 sigma, avec pour poids l'INTEGRALE de la gaussienne sur la cellule
 // (différence de deux erf). Ainsi une fonction constante par cellule est
 // intégrée exactement, y compris le créneau phi(h=0).
+// w_gap > 0 (inter_pad_model = 1) : la gaussienne est en plus moyennee sur un decalage
+// uniforme de son centre dans [-w_gap/2, w_gap/2] (voir cell_weight_box) et la fenetre est
+// elargie de w_gap/2 de chaque cote. w_gap = 0 : calcul d'origine, inchange.
 struct Weights1D {
     std::vector<int> jmin;
     std::vector< std::vector<double> > w;
 };
 
 void make_weights(double sigma, double step_src, double step_out,
-                  int n_out, int nc, Weights1D& W)
+                  int n_out, int nc, double w_gap, Weights1D& W)
 {
     W.jmin.assign(n_out, 0);
     W.w.assign(n_out, std::vector<double>());
     for (int i = 0; i < n_out; ++i) {
         double u = i * step_out;
-        int jlo = (int)std::floor((u - 5.0 * sigma) / step_src);
-        int jhi = (int)std::floor((u + 5.0 * sigma) / step_src);
+        int jlo, jhi;
+        if (w_gap > 0.0) {
+            const double demi = 0.5 * w_gap;
+            jlo = (int)std::floor((u - 5.0 * sigma - demi) / step_src);
+            jhi = (int)std::floor((u + 5.0 * sigma + demi) / step_src);
+        } else {
+            jlo = (int)std::floor((u - 5.0 * sigma) / step_src);
+            jhi = (int)std::floor((u + 5.0 * sigma) / step_src);
+        }
         if (jlo < -nc)     jlo = -nc;
         if (jhi > nc - 1)  jhi = nc - 1;
         W.jmin[i] = jlo;
         for (int j = jlo; j <= jhi; ++j) {
             double bas  = j * step_src;
             double haut = (j + 1) * step_src;
-            W.w[i].push_back(gauss_cdf((haut - u) / sigma) - gauss_cdf((bas - u) / sigma));
+            if (w_gap > 0.0)
+                W.w[i].push_back(cell_weight_box(bas, haut, u, sigma, w_gap));
+            else
+                W.w[i].push_back(gauss_cdf((haut - u) / sigma) - gauss_cdf((bas - u) / sigma));
         }
     }
 }
@@ -82,6 +108,19 @@ void smooth_level(const PhiSource& src, int l, const Weights1D& W,
 }
 
 } // namespace
+
+// ---------------------------------------------------------------------------
+// cell_weight_box (voir psi_builder.hpp)
+// ---------------------------------------------------------------------------
+double cell_weight_box(double bas, double haut, double u, double sigma, double w)
+{
+    if (w <= 0.0)
+        return gauss_cdf((haut - u) / sigma) - gauss_cdf((bas - u) / sigma);
+    const double demi = 0.5 * w;
+    const double s = G_prim((haut - u + demi) / sigma) - G_prim((haut - u - demi) / sigma)
+                   - G_prim((bas  - u + demi) / sigma) + G_prim((bas  - u - demi) / sigma);
+    return sigma / w * s;
+}
 
 // ---------------------------------------------------------------------------
 // PhiSource
@@ -149,7 +188,7 @@ void build_psi(const PhiSource& src, const PsiParams& P, std::vector<double>& ps
         double s2 = P.sigma0 * P.sigma0 + P.DT_ga * P.DT_ga * (g - h);
         double sigma = std::sqrt(s2);
         if (sigma < sigma_min) sigma = sigma_min;
-        make_weights(sigma, src.step(), P.step_out, n_out, src.n_cells(), W);
+        make_weights(sigma, src.step(), P.step_out, n_out, src.n_cells(), P.w_gap, W);
         smooth_level(src, l, W, n_out, tmp, &lat[(size_t)l * n_out * n_out]);
     }
 

@@ -3,21 +3,16 @@
 #include "detector.hpp"
 #include "direction.hpp"
 #include "event.hpp"
-#include <optional>
 #include <random>
 
 class Processor {
 public:
     Processor(const DetectorConfig& cfg, uint64_t seed);
 
-    // Traite un event complet.
-    // Si dir_H / dir_L sont fournis, on les utilise directement (lecture H5).
-    // Sinon, on tire aléatoirement.
-    void process(const EventInput&  in,
-                       EventOutput& out,
-                 std::optional<Direction> dir_H = std::nullopt,
-                 std::optional<Direction> dir_L = std::nullopt);
-
+  // Traite un event complet.
+  // angle_rad : angle entre les trajectoires de H et L (/event/angle du fichier d'input)
+  void process(const EventInput &in, EventOutput &out, double angle_rad);
+ 
   // Réinitialise le générateur (un tirage par événement, indépendant du thread)
   void reseed(uint64_t seed);
     
