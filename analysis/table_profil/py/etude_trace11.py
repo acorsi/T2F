@@ -387,8 +387,12 @@ def ingredients(base, cfg, Zs):
                 lo -= 1
             while hi + 1 < GI.size and np.isfinite(lp[hi + 1]):
                 hi += 1
-            # au-dela de la plage definie cote vertex : prolongement de ln mu lineaire en ln eps (pente des NPROL
-            # derniers points), mb/mu et sb/mu constants, jusqu'a prolongement_marge (defaut 1.1) fois le KE/A maximum du Z (couverture.txt)
+            # au-dela de la plage definie cote vertex, jusqu'a prolongement_marge (defaut 1.1) fois le KE/A maximum du
+            # Z (couverture.txt), eps_max_hors pour les Z hors : ln mu prolonge pas a pas ; prolongement = puissance :
+            # lineaire en ln eps (pente des NPROL derniers points) ; hybride : accroissement de ln mu du Z mesure plus
+            # leger le plus proche (a 6 Z au plus) defini a ce eps, sinon du modele des tables (F_tab) ; tables : modele
+            # des tables seulement ; mb/mu et sb/mu constants. (Les tables de generation ne gardent que la partie
+            # couverte par la grille fine du profil moyen du Z, voir prolonger_mu dans src/etude_recomb.cpp.)
             h_loi = hi
             nD = nT = 0
             lim = eps_max_hors if jeu == "hors" else (marge * kmax[z] if z in kmax else 0.0)
