@@ -1,0 +1,4 @@
+build/
+tables/
+__pycache__/
+*.pyc
