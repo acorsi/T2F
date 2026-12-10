@@ -1,0 +1,81 @@
+// ---------------------------------------------------------------------------
+// table_profil : exploitation des profils dE/dx reconstruits par reco_profil.
+//
+//   usage :  ./table_profil table_profil.cfg [cle=valeur ...]
+//   les arguments cle=valeur surchargent le fichier (comme ./process de drift)
+//
+// main lit la configuration, ouvre le fichier de reco_profil et lance les taches demandees.
+// Chaque tache est dans sa propre paire .hpp/.cpp (ex. energy_check).
+// ---------------------------------------------------------------------------
+
+#include "config_file.hpp"
+#include "energy_check.hpp"
+#include "reco_file.hpp"
+
+#include <cstdio>
+#include <exception>
+#include <iostream>
+#include <string>
+
+// parametres du run, lus dans le .cfg
+struct RunParams {
+    std::string input_file;
+
+    // taches (1 = executee)
+    int do_energy_check;
+
+    // parametres des taches
+    EnergyCheckParams energy;
+};
+
+// lecture de la configuration ; une cle inconnue ou une cle obligatoire absente est une erreur
+static void read_config(ConfigFile& c, RunParams& R)
+{
+    R.input_file = c.get_string("input_file");
+
+    R.do_energy_check = c.get_int("energy_check", 0);
+
+    R.energy.W_eV = c.get_double("W_eV", 0.0);
+    if (R.do_energy_check && !(R.energy.W_eV > 0.0))
+        throw std::runtime_error("energy_check = 1 demande W_eV > 0");
+
+    c.check_unused();
+}
+
+int main(int argc, char** argv)
+{
+    if (argc < 2) {
+        std::cerr << "usage : " << argv[0] << " table_profil.cfg [cle=valeur ...]\n";
+        return 1;
+    }
+
+    // --- configuration ---
+    ConfigFile conf;
+    RunParams R;
+    try {
+        conf.load(argv[1]);
+        for (int k = 2; k < argc; ++k) conf.set_override(argv[k]);
+        read_config(conf, R);
+    } catch (const std::exception& e) {
+        std::cerr << "Erreur de configuration : " << e.what() << "\n";
+        return 1;
+    }
+
+    // --- fichier de reco_profil ---
+    RecoFile rf;
+    if (!rf.open(R.input_file)) {
+        std::cerr << "[table_profil] ERREUR : " << rf.error() << "\n";
+        return 1;
+    }
+    std::printf("[table_profil] %s\n", R.input_file.c_str());
+    std::printf("  version    : %s\n", rf.version().c_str());
+    std::printf("  source     : %s\n", rf.source().c_str());
+    std::printf("  convention : %s\n", rf.convention().c_str());
+    std::printf("  delta = %g cm, y_plane = %g cm, %lld evenements, verite : %s\n",
+                rf.delta(), rf.y_plane(), rf.n_events(), rf.has_truth() ? "oui" : "non");
+
+    // --- taches ---
+    if (R.do_energy_check) run_energy_check(rf, R.energy);
+
+    return 0;
+}
