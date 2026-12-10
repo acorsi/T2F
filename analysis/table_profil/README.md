@@ -345,8 +345,11 @@ python3 py/visu_generateur.py visu.cfg
 
 (`visu.cfg` : `tables_dir = tables/generation`, `reserve = tables/reserve/reserve.txt`, `seed`.) Une fenêtre où l'on
 saisit Z, A, KE (MeV) et l'inclinaison ; chaque clic sur « Générer » produit un nouveau profil, tracé avec le profil
-moyen des tables aux mêmes nœuds et jusqu'à 5 profils réels voisins pris dans la réserve (même Z, même tranche
-d'inclinaison, KE/A le plus proche), alignés au vertex ou à la fin de trace. L'encadré donne n, le statut de rallonge,
+moyen des tables et jusqu'à 5 profils réels voisins pris dans la réserve. Abscisse au choix : x = r/A (cm/u) dans le
+repère de l'ancrage total (par défaut : chaque profil, généré ou réel, est ancré avec le profil moyen des tables de
+son Z et sa charge, et des profils de A différents se superposent), ou distance en mm au vertex ou à la fin de trace. Choix des voisins : même Z et même tranche d'inclinaison ; KE/A à moins de 0,03 MeV/u de celui demandé
+(fenêtre doublée, jusqu'à 0,24 MeV/u, s'il en manque) ; tri par écart en A, puis en KE/A. Si le A demandé n'existe
+pas dans la réserve pour ce Z, l'encadré donne le A le plus proche. L'encadré donne n, le statut de rallonge,
 les flags ou le motif d'un refus. Pour les Z rares (30–33, 65–68), la réserve contient peu de profils, parfois aucun.
 
 ---
