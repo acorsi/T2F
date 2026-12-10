@@ -2106,9 +2106,9 @@ void etude_tables(std::vector<EtudeFrag>& F, const std::map<int, ZMoyenne>& M, d
         ecrire_liste(f, "z_hors", par.z_hors);
         std::fprintf(f, "extrap_m0 = %d\nseg_min = %d\nseg_max = %d\nraccord_fen = %d\nraccord_reg = %.10g\n"
                         "raccord_min = %d\ndon_voisins = %d\nmoy_voisins = %d\ndon_n_ecart = %d\ndon_n_sens = %d\n"
-                        "don_k_max = %d\nfin_rapport = %d\nfin_phase = %.10g\nfin_k_min = %d\nfin_n_min = %d\n",
+                        "don_min = %d\ndon_k_max = %d\nfin_rapport = %d\nfin_phase = %.10g\nfin_k_min = %d\nfin_n_min = %d\n",
                      par.extrap_m0, par.seg_min, par.seg_max, par.raccord_fen, par.raccord_reg, par.raccord_min,
-                     par.don_voisins, par.moy_voisins, par.don_n_ecart, par.don_n_sens, par.don_k_max, par.fin_rapport,
+                     par.don_voisins, par.moy_voisins, par.don_n_ecart, par.don_n_sens, par.don_min, par.don_k_max, par.fin_rapport,
                      par.fin_phase, par.fin_k_min, par.fin_n_min);
         ecrire_liste(f, "don_dz_liste", par.don_dz_liste);
         ecrire_liste(f, "fin_dz_liste", par.fin_dz_liste);
@@ -2285,4 +2285,22 @@ void etude_tables(std::vector<EtudeFrag>& F, const std::map<int, ZMoyenne>& M, d
         const int Z = (int)std::floor(par.z_hors[k] + 0.5);
         if (M.find(Z) == M.end()) std::printf("[tables] ATTENTION : Z hors %d sans profil moyen\n", Z);
     }
+}
+
+// etape 11 avec reserve = 2 : fragments de la reserve (entrees du generateur et profil reel), pour la validation
+void etude_reserve(const std::vector<EtudeFrag>& F, const EtudeParams& par, const std::string& dir)
+{
+    FILE* f = ouvrir_table(dir, "reserve.txt");
+    std::fprintf(f, "# reserve de validation (evenements d'indice %% %d == %d) : fragments retenus par la selection\n"
+                    "# ev Z A incl(deg) psi(deg) keA(MeV/u) Q(e-) n rallonge(0/1) q_0 .. q_{n-1} (e-/cm, noeud 0 au "
+                    "vertex)\n", par.reserve_modulo, par.reserve_reste);
+    for (size_t i = 0; i < F.size(); ++i) {
+        const EtudeFrag& d = F[i];
+        std::fprintf(f, "%ld %d %d %.6f %.6f %.8e %.8e %d %d", d.ev, d.Z, d.A, d.incl, d.psi, d.keA, d.Q, d.n,
+                     d.dL > 0.0 ? 1 : 0);
+        for (int m = 0; m < d.n; ++m) std::fprintf(f, " %.6e", d.q[m]);
+        std::fprintf(f, "\n");
+    }
+    std::fclose(f);
+    std::printf("[reserve] %s/reserve.txt : %ld fragments\n", dir.c_str(), (long)F.size());
 }

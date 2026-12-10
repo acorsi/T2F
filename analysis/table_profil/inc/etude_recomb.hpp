@@ -73,5 +73,7 @@ void prolonger_mu(std::vector<EtudeFrag>& F, std::map<int, ZMoyenne>& M, double 
 // etape 11 : tables de generation (dossier dir) : parametres.txt, profils_moyens.txt, norm_vertex.txt, cellules.txt,
 // fin_groupes.txt, donneurs.txt ; reserve exclue (selection), Z hors (z_hors) traites comme les Z caches du test B
 // (profil moyen extrapole, ni donneurs ni statistiques) ; tous les profils retenus des Z etiquetes sont donneurs
+// etape 11 avec reserve = 2 : reserve.txt (entrees du generateur et profil reel des fragments de la reserve)
+void etude_reserve(const std::vector<EtudeFrag>& F, const EtudeParams& par, const std::string& dir);
 void etude_tables(std::vector<EtudeFrag>& F, const std::map<int, ZMoyenne>& M, double delta, const EtudeParams& par,
                   const std::string& dir);

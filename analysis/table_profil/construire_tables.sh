@@ -10,7 +10,8 @@
 #   4. etude_residu, etape 11 : tables de generation                                            -> output_dir/tables
 #   5. copie des fichiers de construction dans output_dir/tables, compression des donneurs
 # Chaque etape verifie que ses entrees existent ; la chaine s'arrete a la premiere erreur.
-# Journal complet : output_dir/construire_tables.log
+# Journal complet : output_dir/construire_tables.log ; version du code (git, suffixe -dirty si non commite) :
+# output_dir/tables/version_code.txt
 
 set -e
 
@@ -59,7 +60,7 @@ mkdir -p "$OUT"
 LOG="$OUT/construire_tables.log"
 : > "$LOG"
 echo "[construire_tables] cfg $CFG ; sorties $OUT ; journal $LOG"
-echo "[construire_tables] $(date) ; version du code : $(git -C "$ICI" rev-parse --short HEAD 2>/dev/null || echo inconnue)" | tee -a "$LOG"
+echo "[construire_tables] $(date) ; version du code : $(git -C "$ICI" describe --always --dirty 2>/dev/null || echo inconnue)" | tee -a "$LOG"
 
 echo "[1/5] etude_residu, etape 9" | tee -a "$LOG"
 rm -f "$E9/mu_eps.txt" "$E9/mu_fin.txt" "$E9/couverture.txt"
@@ -90,7 +91,9 @@ cp "$CFG" "$T/tables.cfg"
 cp "$E9/tables_modele.txt" "$T/modele_pertes.txt"
 cp "$E9/prolongement_etiquetes.txt" "$T/prolongement_etiquetes.txt"
 cp "$E9/ingredients_hors.txt" "$T/ingredients_hors.txt"
-git -C "$ICI" rev-parse HEAD > "$T/version_code.txt" 2>/dev/null || echo inconnue > "$T/version_code.txt"
+git -C "$ICI" describe --always --dirty --abbrev=40 > "$T/version_code.txt" 2>/dev/null || echo inconnue > "$T/version_code.txt"
+# fichiers du garde-fou (construction, pas generation) : avec les fichiers intermediaires
+for f in aberrants.txt gardefou_chi2.txt; do [ -f "$T/$f" ] && mv -f "$T/$f" "$E9/tables_$f"; done
 gzip -f "$T/donneurs.txt"
 chmod 644 "$T"/*
 ls -l "$T" | tee -a "$LOG"

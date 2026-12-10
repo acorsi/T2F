@@ -175,7 +175,8 @@ static void lire_config(ConfigFile& c, EtudeParams& P)
     if (P.reserve_modulo < 2 || P.reserve_reste < 0 || P.reserve_reste >= P.reserve_modulo)
                                               throw std::runtime_error("reserve_modulo >= 2 et 0 <= reserve_reste < reserve_modulo");
     if (P.etape == 11) {
-        if (P.reserve != 1)                   throw std::runtime_error("etape 11 (tables) : reserve = 1 requis (reserve exclue des tables)");
+        if (P.reserve == 0)                   throw std::runtime_error("etape 11 : reserve = 1 (tables, reserve exclue) ou 2 "
+                                                                       "(ecriture de la reserve) requis");
         if (P.prolongement_mu.empty())        throw std::runtime_error("etape 11 (tables) : prolongement_mu requis");
         if (P.z_hors.empty() || P.ingredients_hors.empty())
                                               throw std::runtime_error("etape 11 (tables) : z_hors et ingredients_hors requis");
@@ -382,7 +383,7 @@ int main(int argc, char** argv)
                 } else if (P.etape == 10) {
                     dir = P.output_dir + (P.exclure_rallonges ? "/etape10_sans_rallonges" : "/etape10");
                 } else if (P.etape == 11) {
-                    dir = P.output_dir + "/tables";
+                    dir = P.output_dir + (P.reserve == 2 ? "/reserve" : "/tables");
                     Pe.z_caches = P.z_hors;                 // Z hors : traites comme les Z caches du test B
                     Pe.ingredients_caches = P.ingredients_hors;
                 }
@@ -420,6 +421,7 @@ int main(int argc, char** argv)
                 else if (P.etape == 8) etude_fin8(F, rf.delta(), Pe, dir);
                 else if (P.etape == 9) etude_fin9(F, M, rf.delta(), Pe, dir);
                 else if (P.etape == 10) etude_fin10(F, M, rf.delta(), Pe, dir);
+                else if (P.etape == 11 && P.reserve == 2) etude_reserve(F, Pe, dir);
                 else if (P.etape == 11) etude_tables(F, M, rf.delta(), Pe, dir);
                 else {
                     etude_decalage(F, M, rf.delta(), Pe, dir);

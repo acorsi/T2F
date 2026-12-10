@@ -19,6 +19,7 @@
 #   - n, log Q, inclinaison, Z, A, statut de rallonge.
 # Controle : deux moities de reel_pair tirees au hasard l'une contre l'autre (AUC attendue 0.5).
 # AUC par Z et, si le cfg a z_caches (test B), par bord (Z caches bas / haut) avec importances par bord.
+# Variantes avec un flags.txt (py/gen_profil.py, py/valide_reserve.py) : groupes vertex prolonge, Z extrapole, repli.
 # Resultats (dossier output_dir/etape5[_sans_rallonges]/adverse) :
 #   resultats.txt : AUC (intervalle a 95 % par reechantillonnage des cibles), precision, AUC par tranche
 #                   d'inclinaison, importances par permutation ;
@@ -329,6 +330,18 @@ def main():
             gr["repli"] = lambda m, ids=ids: np.isin(m[:, 0].astype(int), list(ids))
             gr["sans repli"] = lambda m, ids=ids: ~np.isin(m[:, 0].astype(int), list(ids))
             print("[adverse] %s : %d cibles generees avec un repli (%s)" % (gv, len(ids), prp))
+        # profils generes par py/gen_profil.py (flags.txt : id code flags) : groupes par flag
+        pfl = os.path.join(base, gv, "flags.txt")
+        if os.path.exists(pfl):
+            a = np.atleast_2d(np.genfromtxt(pfl, comments="#"))
+            fl = dict((int(r[0]), int(r[2])) for r in a if int(r[1]) == 0) if a.size else {}
+            for bit, nom in ((4, "vertex prolonge"), (8, "Z extrapole"), (3, "repli")):
+                ids = [i for i, v in fl.items() if v & bit]
+                gr[nom] = lambda m, ids=ids: np.isin(m[:, 0].astype(int), ids)
+                gr["sans " + nom] = lambda m, ids=ids: ~np.isin(m[:, 0].astype(int), ids)
+            print("[adverse] %s : flags (%s) : vertex prolonge %d, Z extrapole %d, repli %d" %
+                  (gv, pfl, sum(1 for v in fl.values() if v & 4), sum(1 for v in fl.values() if v & 8),
+                   sum(1 for v in fl.values() if v & 3)))
         res[gv] = un_test(gv, X, y, g, meta[:, 3], bornes, seed, noms, nmax, meta[:, 1], gr, meta)
     # jonctions (variante seg)
     res_j = {}
