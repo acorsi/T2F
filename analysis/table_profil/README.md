@@ -47,7 +47,7 @@ table_profil/
 ├── CMakeLists.txt          compilation de build_tables (dépend de ../drift : lecture HDF5 et du .cfg)
 ├── construire_tables.sh    chaîne complète de construction des tables (§3)
 ├── tables.cfg              configuration de la chaîne (clé = valeur, toutes les clés sont lues)
-├── valide.cfg, gen.cfg, gef_entrees.cfg   configurations des validations (§6)
+├── valide.cfg, gen.cfg, gef_entrees.cfg, visu.cfg   configurations des validations et de la visualisation (§6)
 ├── src/, inc/              code C++ de build_tables
 ├── py/                     scripts Python (construction, générateur, validation)
 ├── build/                  compilation (non suivi par git)
@@ -76,6 +76,7 @@ table_profil/
 | `py/etude_adverse.py` | test adversarial (classifieur réel / généré) |
 | `py/gef_entrees.py` | fichier de noyaux depuis un fichier GEF |
 | `py/etude_gef.py` | passage d'une population GEF au crible du domaine (sans générer) |
+| `py/visu_generateur.py` | fenêtre interactive : génération d'un profil et profils réels voisins (§6.4) |
 
 Les fichiers C++ gardent leur nom d'origine (`etude_*`) pour qu'on retrouve leur histoire dans `table_etude`.
 
@@ -335,6 +336,18 @@ distributions de n et de la fin, test adversarial sur la réserve.
 isotropes). Dans l'acceptance angulaire, 99,9998 % des événements ont leurs deux fragments dans le domaine (15 refus
 sur 8,1 millions : Z 28–29 et 69–70). 10 % des événements utilisent un chemin extrapolé pour au moins un fragment,
 presque toujours le vertex prolongé d'un Z mesuré ; les Z extrapolés concernent 0,1 % des fragments.
+
+### 6.4 Visualisation interactive
+
+```
+python3 py/visu_generateur.py visu.cfg
+```
+
+(`visu.cfg` : `tables_dir = tables/generation`, `reserve = tables/reserve/reserve.txt`, `seed`.) Une fenêtre où l'on
+saisit Z, A, KE (MeV) et l'inclinaison ; chaque clic sur « Générer » produit un nouveau profil, tracé avec le profil
+moyen des tables aux mêmes nœuds et jusqu'à 5 profils réels voisins pris dans la réserve (même Z, même tranche
+d'inclinaison, KE/A le plus proche), alignés au vertex ou à la fin de trace. L'encadré donne n, le statut de rallonge,
+les flags ou le motif d'un refus. Pour les Z rares (30–33, 65–68), la réserve contient peu de profils, parfois aucun.
 
 ---
 
