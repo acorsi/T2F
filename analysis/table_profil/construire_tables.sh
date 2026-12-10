@@ -25,10 +25,10 @@ ICI="$(cd "$(dirname "$0")" && pwd)"
 BIN="$ICI/build/build_tables"
 PY="$ICI/py"
 
-version() {   # commit git du dossier ; suffixe -modifie si un fichier suivi de table_profil a change depuis
+version() {   # commit git ; suffixe -modifie si un fichier de table_profil (non ignore) n'est pas commite
     local v
     v=$(git -C "$ICI" rev-parse HEAD 2>/dev/null) || { echo inconnue; return; }
-    if [ -n "$(git -C "$ICI" status --porcelain --untracked-files=no -- . 2>/dev/null)" ]; then v="$v-modifie"; fi
+    if [ -n "$(git -C "$ICI" status --porcelain --untracked-files=normal -- . 2>/dev/null)" ]; then v="$v-modifie"; fi
     echo "$v"
 }
 cle() {   # valeur d'une cle du cfg (premiere occurrence, commentaire retire)

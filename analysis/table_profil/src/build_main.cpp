@@ -118,7 +118,7 @@ static void lire_config(ConfigFile& c, EtudeParams& P, std::string& etape)
     // --- cles lues seulement par les scripts Python : acceptees, ignorees ici
     {
         const char* py[] = {"dedx_dir", "dedx_jeux", "dedx_emin", "dedx_emax", "dedx_degre", "dedx_constantes",
-                            "prolongement", "tables_modele", "eps_max_hors"};
+                            "prolongement", "tables_modele", "eps_max_hors", "prolongement_marge"};
         for (size_t k = 0; k < sizeof(py) / sizeof(py[0]); ++k) c.get_string(py[k], "");
     }
     c.check_unused();

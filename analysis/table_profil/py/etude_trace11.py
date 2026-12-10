@@ -296,6 +296,8 @@ def ingredients(base, cfg, Zs):
             return float(sum(c * u ** int(i) * v ** int(j) for i, j, c in tm))
     print("[ingredients] prolongement de mu cote vertex : %s%s" %
           (prol, "" if prol == "puissance" else " (modele %s)" % pt))
+    # marge du prolongement cote vertex des Z etiquetes : jusqu'a marge x KE/A maximum du Z dans les donnees
+    marge = float(cfg.get("prolongement_marge", "1.1").split()[0])
     kmax = {}
     pc = os.path.join(base, "couverture.txt")
     if os.path.exists(pc):
@@ -386,10 +388,10 @@ def ingredients(base, cfg, Zs):
             while hi + 1 < GI.size and np.isfinite(lp[hi + 1]):
                 hi += 1
             # au-dela de la plage definie cote vertex : prolongement de ln mu lineaire en ln eps (pente des NPROL
-            # derniers points), mb/mu et sb/mu constants, jusqu'a 1.1 fois le KE/A maximum du Z cache (couverture.txt)
+            # derniers points), mb/mu et sb/mu constants, jusqu'a prolongement_marge (defaut 1.1) fois le KE/A maximum du Z (couverture.txt)
             h_loi = hi
             nD = nT = 0
-            lim = eps_max_hors if jeu == "hors" else (1.1 * kmax[z] if z in kmax else 0.0)
+            lim = eps_max_hors if jeu == "hors" else (marge * kmax[z] if z in kmax else 0.0)
             if lim > GI[hi]:
                 a = np.polyfit(np.log(GI[hi - NPROL + 1:hi + 1]), lp[hi - NPROL + 1:hi + 1], 1)
                 # Z plus legers dont la forme peut servir (hybride) : Z gardes seulement pour les ingredients
