@@ -1,0 +1,22 @@
+# garde-fou Z = 53 : 16 profils ecartes sur 24012 (k_aberrant = 5)
+# seuils : chi2 > 12.04 (mediane 0.8115, seuil robuste sur log chi2) ; |delta - 1.885e-05| > 1.891 mm ; |g - 1.0003| > 0.0631
+# chi2 : moyenne de (residu / sigma)^2 sur le corps ; fin : position de la fin du profil par rapport
+#   a la chute realignee (mm), pour information (pas un critere ; 12 profils au-dela de |fin - -36.3| > 11.07 mm) ;
+#   ajustement : decalage non ajuste ou minimum au bord du balayage
+# colonnes : evenement  fragment  A  KE_sur_A  noeuds  chi2  delta_mm  g  fin_mm  raisons
+977 1 135 0.57413 32 204.2 0.909 1.2177 -38.33 chi2,g
+8387 0 137 0.63757 35 121.9 -0.7115 1.0029 -35.25 chi2
+9790 1 137 0.56976 42 89.63 -1.463 0.8293 -49.67 chi2,g
+10973 1 138 0.59388 34 34.87 0.1555 1.0946 -38.06 chi2,g
+13850 1 136 0.62273 34 19.92 -0.1587 1.0561 -35.59 chi2
+35429 0 138 0.60300 35 762.5 2.867 1.3044 -44.21 chi2,delta,g
+80136 1 138 0.59305 37 50.43 -0.536 1.0888 -44.04 chi2,g
+87368 1 138 0.65627 37 52.99 1.232 0.94976 -36.01 chi2
+109233 0 139 0.58576 37 17.96 1.436 1.0698 -44.77 chi2,g
+123619 0 135 0.63517 31 278 2.021 1.271 -34.87 chi2,delta,g
+135242 1 135 0.63618 40 15.85 0.1863 0.97952 -46.15 chi2
+139864 0 135 0.59676 32 84.25 -0.5366 1.0964 -34.53 chi2,g
+169933 0 136 0.66846 26 795.3 -9.756 0.87814 -4.046 chi2,delta,g
+175687 1 141 0.54575 36 17.87 0.5652 0.94472 -42.06 chi2
+186169 0 140 0.48169 35 32.66 -5.46 1.0499 -43.27 chi2,delta
+187471 1 135 0.83874 26 nan nan nan nan ajustement

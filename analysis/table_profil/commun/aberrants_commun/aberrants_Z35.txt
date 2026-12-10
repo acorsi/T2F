@@ -1,0 +1,7 @@
+# garde-fou Z = 35 : 1 profils ecartes sur 963 (k_aberrant = 5)
+# seuils : chi2 > 9.657 (mediane 0.8858, seuil robuste sur log chi2) ; |delta - 0| > 0.925 mm ; |g - 1| > 0.03223
+# chi2 : moyenne de (residu / sigma)^2 sur le corps ; fin : position de la fin du profil par rapport
+#   a la chute realignee (mm), pour information (pas un critere ; 0 profils au-dela de |fin - -29.47| > 10.68 mm) ;
+#   ajustement : decalage non ajuste ou minimum au bord du balayage
+# colonnes : evenement  fragment  A  KE_sur_A  noeuds  chi2  delta_mm  g  fin_mm  raisons
+162595 0 88 1.34684 49 24.15 -0.001726 1.0342 -35.19 chi2,g
