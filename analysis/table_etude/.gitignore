@@ -5,3 +5,5 @@ etude_out*/
 *.log
 *.pdf
 tables/
+sorties/
+build_avant_deplacement/
