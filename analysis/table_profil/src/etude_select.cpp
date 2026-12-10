@@ -63,6 +63,11 @@ void etude_select(const RecoFile& rf, const EtudeParams& par, std::vector<EtudeF
         const int u = (int)(rng() & 1u);
         if (par.parite == 1 && (i % 2) != 0) continue;
         if (par.parite == 2 && (i % 2) == 0) continue;
+        if (par.reserve != 0) {
+            const bool res = (i % par.reserve_modulo) == par.reserve_reste;
+            if (par.reserve == 1 && res) { ++c.n_reserve; continue; }
+            if (par.reserve == 2 && !res) { ++c.n_reserve; continue; }
+        }
         rf.get_event(i, ev);
         ++c.n_ev;
         const int k0 = par.one_fragment ? u : 0;

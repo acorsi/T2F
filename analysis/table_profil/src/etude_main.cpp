@@ -88,7 +88,7 @@ static void lire_config(ConfigFile& c, EtudeParams& P)
     // cles lues seulement par les scripts Python (etude_tables.py, etude_trace11.py) : acceptees, ignorees ici
     {
         const char* py[] = {"dedx_dir", "dedx_jeux", "dedx_emin", "dedx_emax", "dedx_degre", "dedx_constantes",
-                            "prolongement", "tables_modele", "z_hors", "eps_max_hors"};
+                            "prolongement", "tables_modele", "eps_max_hors"};
         for (size_t k = 0; k < sizeof(py) / sizeof(py[0]); ++k) c.get_string(py[k], "");
     }
     P.etape             = c.get_int("etape", 1);
@@ -141,6 +141,11 @@ static void lire_config(ConfigFile& c, EtudeParams& P)
     P.z_caches          = liste_nombres("z_caches", c.get_string("z_caches", ""));
     P.ingredients_caches = c.get_string("ingredients_caches", "");
     P.prolongement_mu   = c.get_string("prolongement_mu", "");
+    P.reserve           = c.get_int("reserve", 0);
+    P.reserve_modulo    = c.get_int("reserve_modulo", 10);
+    P.reserve_reste     = c.get_int("reserve_reste", 9);
+    P.z_hors            = liste_nombres("z_hors", c.get_string("z_hors", ""));
+    P.ingredients_hors  = c.get_string("ingredients_hors", "");
     P.extrap_frac       = c.get_double("extrap_frac", 0.8);
     P.extrap_m0         = c.get_int("extrap_m0", 6);
     P.seg_min           = c.get_int("seg_min", 5);
@@ -165,7 +170,23 @@ static void lire_config(ConfigFile& c, EtudeParams& P)
     if (P.n_min_pt < 2)                       throw std::runtime_error("n_min_pt doit etre >= 2");
     if (P.max_lag < 1)                        throw std::runtime_error("max_lag doit etre >= 1");
     if (P.mu_sous_pas < 1)                    throw std::runtime_error("mu_sous_pas doit etre >= 1");
-    if (P.etape < 1 || P.etape > 10)          throw std::runtime_error("etape doit valoir 1 a 10");
+    if (P.etape < 1 || P.etape > 11)          throw std::runtime_error("etape doit valoir 1 a 11");
+    if (P.reserve < 0 || P.reserve > 2)       throw std::runtime_error("reserve doit valoir 0, 1 ou 2");
+    if (P.reserve_modulo < 2 || P.reserve_reste < 0 || P.reserve_reste >= P.reserve_modulo)
+                                              throw std::runtime_error("reserve_modulo >= 2 et 0 <= reserve_reste < reserve_modulo");
+    if (P.etape == 11) {
+        if (P.reserve != 1)                   throw std::runtime_error("etape 11 (tables) : reserve = 1 requis (reserve exclue des tables)");
+        if (P.prolongement_mu.empty())        throw std::runtime_error("etape 11 (tables) : prolongement_mu requis");
+        if (P.z_hors.empty() || P.ingredients_hors.empty())
+                                              throw std::runtime_error("etape 11 (tables) : z_hors et ingredients_hors requis");
+        if (!P.z_caches.empty())              throw std::runtime_error("etape 11 (tables) : z_caches interdit (utiliser z_hors)");
+        if (!P.norm_corps || P.don_n_ecart < 0 || P.corr_dend || P.taille_delta || P.centrage_n || P.cadre_donneur)
+            throw std::runtime_error("etape 11 (tables) : methode figee requise : norm_corps = 1, don_n_ecart >= 0, "
+                                     "corr_dend = 0, taille_delta = 0, centrage_n = 0, cadre_donneur = 0");
+        bool seg = false;
+        for (size_t i = 0; i < P.don_poids_liste.size(); ++i) if (P.don_poids_liste[i] == "seg") seg = true;
+        if (!seg)                             throw std::runtime_error("etape 11 (tables) : don_poids_liste doit contenir seg");
+    }
     if (P.don_k_min < 2 || P.don_k_max < P.don_k_min)
                                               throw std::runtime_error("don_k_min >= 2 et don_k_max >= don_k_min requis");
     if (P.don_dz_liste.empty())               throw std::runtime_error("don_dz_liste : au moins une valeur");
@@ -211,7 +232,8 @@ static void lire_config(ConfigFile& c, EtudeParams& P)
     if (P.don_n_sens != 0 && P.don_n_ecart < 0) throw std::runtime_error("don_n_sens != 0 demande don_n_ecart >= 0");
     if (P.don_n_ecart < -1)                   throw std::runtime_error("don_n_ecart doit etre >= -1");
     if (P.don_fin_hasard != 0 && P.don_fin_hasard != 1) throw std::runtime_error("don_fin_hasard doit valoir 0 ou 1");
-    if (!P.prolongement_mu.empty() && P.etape != 5) throw std::runtime_error("prolongement_mu : etape 5 seulement");
+    // prolongement_mu, z_hors, ingredients_hors : lus aux etapes 5 et 11 seulement, ignores sinon (un meme cfg sert a
+    // toute la chaine de construction des tables : etape 9 puis etape 11)
     if (!P.z_caches.empty()) {
         if (P.etape != 5)                     throw std::runtime_error("z_caches : etape 5 seulement");
         if (P.ingredients_caches.empty())     throw std::runtime_error("z_caches demande ingredients_caches");
@@ -322,6 +344,7 @@ int main(int argc, char** argv)
         // etape 7 : ancrage total, distribution de la position de fin par classe (output_dir/etape7)
         // etape 8 : ancrage total, test du tirage de n (output_dir/etape8)
         // etape 9 : ancrage total, donnees pour l'extrapolation a grand KE/A (output_dir/etape9)
+        // etape 11 : ancrage total, reserve exclue : ecriture des tables de generation (output_dir/tables)
         // etape 10 : ancrage total, pentes du residu de fin et du vertex en KE/A et position de fin (output_dir/etape10)
         std::vector<std::string> ancs;
         if (P.etape == 1) ancs.push_back(P.ancrages[0]);
@@ -358,6 +381,10 @@ int main(int argc, char** argv)
                     dir = P.output_dir + (P.exclure_rallonges ? "/etape9_sans_rallonges" : "/etape9");
                 } else if (P.etape == 10) {
                     dir = P.output_dir + (P.exclure_rallonges ? "/etape10_sans_rallonges" : "/etape10");
+                } else if (P.etape == 11) {
+                    dir = P.output_dir + "/tables";
+                    Pe.z_caches = P.z_hors;                 // Z hors : traites comme les Z caches du test B
+                    Pe.ingredients_caches = P.ingredients_hors;
                 }
                 creer_dossier(dir);
                 std::vector<EtudeFrag> F;
@@ -366,9 +393,11 @@ int main(int argc, char** argv)
                 std::printf("[etude_residu] ancrage %s, eps_ref = %g : evenements %ld (parite = %d, n_events = %d) ; "
                             "fragments vus %ld, etiquetes %ld, non contenus ecartes %ld, rallonges ecartes %ld, coupure cible (theta > %g) %ld, "
                             "coupure inclinaison (> %g) %ld, trop courts %ld, ancrage impossible %ld ; retenus %ld "
-                            "(one_fragment = %d)\n", anc.c_str(), Pe.eps_ref, c.n_ev, Pe.parite, Pe.n_events, c.n_vus,
+                            "(one_fragment = %d) ; reserve = %d (indice %% %d == %d) : evenements ecartes %ld\n", anc.c_str(),
+                            Pe.eps_ref, c.n_ev, Pe.parite, Pe.n_events, c.n_vus,
                             c.n_etiq, c.n_notc, c.n_ral, Pe.theta_cible_max, c.n_theta, Pe.incl_max, c.n_incl, c.n_court,
-                            c.n_ancrage, c.n_garde, Pe.one_fragment);
+                            c.n_ancrage, c.n_garde, Pe.one_fragment, Pe.reserve, Pe.reserve_modulo, Pe.reserve_reste,
+                            c.n_reserve);
                 std::map<int, ZMoyenne> M;
                 etude_residus(F, rf.delta(), Pe, anc, M);
                 if (Pe.k_aberrant > 0.0) {
@@ -380,8 +409,8 @@ int main(int argc, char** argv)
                             for (int m = 0; m < F[i].n; ++m) F[i].x[m] = (F[i].n - m) * rf.delta() / F[i].A - F[i].xa;
                     etude_residus(F, rf.delta(), Pe, anc, M);
                 }
-                if (P.etape == 5 && !Pe.prolongement_mu.empty()) prolonger_mu(F, M, rf.delta(), Pe);
-                if (P.etape == 5 && !Pe.z_caches.empty()) caches_preparer(F, M, rf.delta(), Pe);
+                if ((P.etape == 5 || P.etape == 11) && !Pe.prolongement_mu.empty()) prolonger_mu(F, M, rf.delta(), Pe);
+                if ((P.etape == 5 || P.etape == 11) && !Pe.z_caches.empty()) caches_preparer(F, M, rf.delta(), Pe);
                 if (P.etape == 1) etude_etape1(F, M, rf.delta(), Pe);
                 else if (P.etape == 2) etude_etape2(F, M, rf.delta(), Pe, dir);
                 else if (P.etape == 3) etude_etape3(F, M, rf.delta(), Pe, dir);
@@ -391,6 +420,7 @@ int main(int argc, char** argv)
                 else if (P.etape == 8) etude_fin8(F, rf.delta(), Pe, dir);
                 else if (P.etape == 9) etude_fin9(F, M, rf.delta(), Pe, dir);
                 else if (P.etape == 10) etude_fin10(F, M, rf.delta(), Pe, dir);
+                else if (P.etape == 11) etude_tables(F, M, rf.delta(), Pe, dir);
                 else {
                     etude_decalage(F, M, rf.delta(), Pe, dir);
                     etude_etape3(F, M, rf.delta(), Pe, dir);

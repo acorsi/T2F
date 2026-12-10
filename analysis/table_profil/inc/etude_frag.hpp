@@ -97,6 +97,14 @@ struct EtudeParams {
     std::vector<double> z_caches;      // etape 5, test B : Z caches (ni donneurs, ni lois ; cibles seulement, toutes
                                        //   parites) ; vide = fonctionnement normal
     std::string ingredients_caches;    // etape 5, test B : ingredients extrapoles des Z caches (etude_trace11.py)
+    // reserve : evenements d'indice i (ordre du fichier) avec i % reserve_modulo == reserve_reste ;
+    //   reserve = 0 : ignoree ; 1 : exclue (construction des tables) ; 2 : seule gardee (validation)
+    int reserve;
+    int reserve_modulo;
+    int reserve_reste;
+    // etape 11 (tables) : Z hors de l'ensemble etiquete et leurs ingredients (etude_trace11.py, ingredients_hors.txt)
+    std::vector<double> z_hors;
+    std::string ingredients_hors;
     std::string prolongement_mu;       // etape 5 : profil moyen des Z etiquetes prolonge cote vertex (etude_trace11.py,
                                        //   prolongement_etiquetes.txt) ; vide = pas de prolongement
 };
@@ -124,8 +132,8 @@ struct EtudeFrag {
 };
 
 struct EtudeSelCount {
-    long n_ev, n_vus, n_etiq, n_notc, n_ral, n_theta, n_incl, n_court, n_ancrage, n_garde;
-    EtudeSelCount() : n_ev(0), n_vus(0), n_etiq(0), n_notc(0), n_ral(0), n_theta(0), n_incl(0), n_court(0), n_ancrage(0), n_garde(0) {}
+    long n_ev, n_vus, n_etiq, n_notc, n_ral, n_theta, n_incl, n_court, n_ancrage, n_garde, n_reserve;
+    EtudeSelCount() : n_ev(0), n_vus(0), n_etiq(0), n_notc(0), n_ral(0), n_theta(0), n_incl(0), n_court(0), n_ancrage(0), n_garde(0), n_reserve(0) {}
 };
 
 // angles de la direction u : incl = atan(|uz| / racine(ux^2 + uy^2)), psi = atan2(|ux|, |uy|) (degres) ;

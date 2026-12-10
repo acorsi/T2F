@@ -4,3 +4,4 @@ __pycache__/
 etude_out*/
 *.log
 *.pdf
+tables/

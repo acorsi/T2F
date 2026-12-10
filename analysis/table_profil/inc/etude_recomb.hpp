@@ -69,3 +69,9 @@ void caches_preparer(std::vector<EtudeFrag>& F, std::map<int, ZMoyenne>& M, doub
 // fragments dont le vertex etait au-dela, ou dont le residu etait incomplet, sont reancres et leurs residus recalcules
 // (sinon ces cibles, de KE/A le plus grand de leur Z, ne sont pas generees : "profil moyen non defini sur la cible")
 void prolonger_mu(std::vector<EtudeFrag>& F, std::map<int, ZMoyenne>& M, double delta, const EtudeParams& par);
+
+// etape 11 : tables de generation (dossier dir) : parametres.txt, profils_moyens.txt, norm_vertex.txt, cellules.txt,
+// fin_groupes.txt, donneurs.txt ; reserve exclue (selection), Z hors (z_hors) traites comme les Z caches du test B
+// (profil moyen extrapole, ni donneurs ni statistiques) ; tous les profils retenus des Z etiquetes sont donneurs
+void etude_tables(std::vector<EtudeFrag>& F, const std::map<int, ZMoyenne>& M, double delta, const EtudeParams& par,
+                  const std::string& dir);
