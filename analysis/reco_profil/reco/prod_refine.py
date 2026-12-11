@@ -9,6 +9,8 @@ avec lissage relache en fin de trace), mais :
     pads touches par les trajectoires vraies et les pads de chaque demi-plan), sans jamais l'influencer ;
   - aucun evenement n'est ecarte d'apres la verite ;
   - pas de figures, pas de diagnostics ; une seule geometrie (affinee) et un seul lissage (--lam) ;
+  - troncature de fin : le profil sauve s'arrete au dernier noeud positif (coupe au premier noeud <= 0 apres le
+    maximum) ; n_nodes = noeuds sauves ; n_grid, n_cut, n_pos_cut, end_pos10, end_pos25 en plus (voir prod_io.py) ;
   - le profil final est celui de la derniere evaluation de la phase de rallonge (meme geometrie, meme longueurs, meme lissage,
     meme penalite : le resultat serait identique s'il etait recalcule) : pas de calcul supplementaire.
 Convention de fragment : 0 = demi-plan y > y_plane, 1 = demi-plan y < y_plane (aucune identite H/L).
@@ -211,17 +213,35 @@ class Collector:
         self.val, self.sig = [], []
         self.n_tie = 0
 
-    def add(self, S, a, event_id, env):
+    def add(self, S, a, event_id, env, delta):
         r, c, sg, mh, ml = S["fin"]
         geo = rg.geo_from_params(S["p"], a.y_plane)
         lab = truth_labels(env, a, S["event"], geo["u"])
         self.n_tie += lab[4]
+        # troncature de fin : on garde les noeuds jusqu'au dernier positif (coupe au premier noeud <= 0 apres le maximum)
+        c = np.asarray(c, dtype=float)
+        sg = np.asarray(sg, dtype=float)
+        keep, ncut, npos, e10, e25, vals, sigs = [], [], [], [], [], [], []
+        for sl in (slice(0, mh), slice(mh, mh + ml)):
+            ck, sk = c[sl], sg[sl]
+            nk, nc, npc = rg.end_cut(ck)
+            # positions de fin : sur les noeuds gardes + le premier noeud coupe (qui vaut 0), sans les artefacts
+            # qui suivent ; sans ce noeud, une chute directe vers 0 depuis plus de 10 % ne serait pas mesurable
+            cend = ck[:nk + 1] if nc > 0 else ck
+            e10.append(rg.end_pos(cend, delta, 0.10) if len(cend) else np.nan)
+            e25.append(rg.end_pos(cend, delta, 0.25) if len(cend) else np.nan)
+            keep.append(nk)
+            ncut.append(nc)
+            npos.append(npc)
+            vals.append(ck[:nk])
+            sigs.append(sk[:nk])
         self.rows.append((S["event"], event_id, geo["v"], geo["u"][0], geo["u"][1], S["p"], S["chi2d0"], S["chi2d1"],
                           float(r[:S["nr"]] @ r[:S["nr"]]) / S["nr"], S["nit"], list(S["Lb"]), list(S["dL"]),
-                          [1 if b else 0 for b in S["notc"]], list(S["tailr"]), list(S["tails"]), (mh, ml))
+                          [1 if b else 0 for b in S["notc"]], list(S["tailr"]), list(S["tails"]), keep,
+                          e10, e25, ncut, (mh, ml), npos)
                          + lab[:4])
-        self.val.append(np.asarray(c, dtype=float))
-        self.sig.append(np.asarray(sg, dtype=float))
+        self.val.append(np.concatenate(vals))
+        self.sig.append(np.concatenate(sigs))
 
     def arrays(self):
         d = prod_io.empty_arrays()
@@ -250,6 +270,8 @@ def main():
     p.add_argument("--tmpdir", type=str, default="",
                    help="dossier des fichiers d'echange requete/reponse (disque local du noeud) ; defaut : a cote de --out")
     a = p.parse_args()
+    if a.pass2:
+        sys.exit("[prod_refine] --pass2 n'existe que dans refine_geom.py (diagnostic) : non disponible en production")
     free = rg.parse_free(a)
     t_start = time.time()
 
@@ -263,7 +285,9 @@ def main():
     attrs = {"delta": a.delta, "lam": a.lam, "lam_geom": a.lam_geom, "lam_end_fac": a.lam_end_fac,
              "lam_end_zone": a.lam_end_zone, "y_plane": a.y_plane, "ext_step": a.ext_step, "ext_max": a.ext_max,
              "convention": "fragment 0 : demi-plan y > y_plane ; fragment 1 : demi-plan y < y_plane ; aucune identite H/L",
-             "source": a.h5file, "start": a.start, "version": "prod_refine 2",
+             "source": a.h5file, "start": a.start, "version": "prod_refine 3",
+             "truncation": "profil sauve jusqu'au dernier noeud positif : coupe au premier noeud <= 0 apres le maximum ; "
+                           "n_nodes = noeuds sauves, n_grid = noeuds de la grille ajustee, n_cut = n_grid - n_nodes",
              "labels": "frag_Z, frag_A, frag_KE_true : verite de simulation ajoutee apres la reconstruction (H et L affectes aux fragments 0/1 par recouvrement entre pads touches par la trace vraie et pads de chaque demi-plan) ; -1 si absente"}
     # prefixe des fichiers d'echange (requete/reponse)
     if a.tmpdir:
@@ -301,7 +325,7 @@ def main():
                         S["Lr"] = Lk
             extend_chunk_prod(ctx, chunk, a.lam, a)
             for S in chunk:
-                coll.add(S, a, int(f["/event_id"][S["event"]]), env)
+                coll.add(S, a, int(f["/event_id"][S["event"]]), env, a.delta)
             if (c0 - a.start) % (10 * a.chunk) == 0:
                 print("[prod_refine] evenements %d-%d traites (%d ecartes), %.0f s"
                       % (a.start, min(c0 + a.chunk, i1) - 1, len(skipped), time.time() - t_start), flush=True)
@@ -332,6 +356,10 @@ def main():
               "fin non contenue apres rallonge : %d"
               % (np.median(d["chi2_geom"]), int(np.median(d["n_iter"])), int((d["dL"] > 0).sum()), d["dL"].size,
                  int(d["not_contained"].sum())))
+        print("[prod_refine] troncature de fin : noeuds coupes par fragment : moyenne %.2f, max %d ; "
+              "fragments avec des noeuds > 0 coupes (artefacts) : %d / %d ; end_pos10 non mesurable : %d"
+              % (float(d["n_cut"].mean()), int(d["n_cut"].max()), int((d["n_pos_cut"] > 0).sum()), d["n_cut"].size,
+                 int(np.isnan(d["end_pos10"]).sum())))
 
 
 if __name__ == "__main__":

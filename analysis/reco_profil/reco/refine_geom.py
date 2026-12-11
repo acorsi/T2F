@@ -43,6 +43,18 @@ la zone couvre aussi les noeuds rallonges). La chute finale du profil est moins 
 information de simulation n'intervient. S'applique a la rallonge et aux profils finaux, pas a l'affinage de la geometrie.
 --lam_end_fac 1 = lissage uniforme (resultats d'avant). Diagnostic local de fin : <out>_fin.csv et section du resume (--end_zone).
 
+Passe 2 (--pass2 1 ; defaut 0 = comportement d'origine) : apres la rallonge (passe 1, inchangee), l10 = position ou le profil
+de la passe 1 (geometrie affinee) passe sous --end_frac x max. Les profils finaux sont recalcules sur une grille
+L = l10 + --l_tail, avec le lissage relache sur l >= l10 - --zone_before (jusqu'a la fin de la grille), alpha2 de la passe 1 ;
+meme grille pour les trois geometries (depart, affinee, vraie). Si l10 n'est pas mesurable, le fragment garde la grille de
+la passe 1. But : la chute ne depend plus de la fin de grille (dernier pad fort, marge, arrondi, rallonges).
+--l_tail et --zone_before acceptent des listes (0.6,1.0,1.5) : la geometrie et la passe 1 sont calculees une seule fois,
+puis les profils finaux, tableaux et resume sont produits pour la reference (sans passe 2, sorties <out>_ref_*) et pour
+chaque couple (sorties <out>_lt<l_tail>_zb<zone_before>_*). Sans --pass2 : une seule configuration, sorties <out>_*.
+<out>_flags.csv : colonnes passe2, l10_passe1_cm, l10_shift_cm (l10 du profil final - l10 de la passe 1), L_grille_cm,
+L_grille_moins_L_selection_cm (grille au-dela du segment qui a servi a choisir les pads), uxy, et troncature de fin
+(coupe au premier noeud <= 0 apres le maximum) : n_noeuds_grille, n_gardes, n_coupes, n_pos_coupes.
+
 Usage :
   python3 refine_geom.py sortie.h5 --exe ../build/profile_basis --cfg ../drift.cfg --n 100 --out rg1
 """
@@ -214,19 +226,27 @@ def use_full_rows(S):
 
 
 def evaluate(ctx, items, lam, want_G=False):
-    """items : liste de (S, p, alpha2, Lov) avec Lov = longueurs a utiliser (None : S["L"]) ;
-    renvoie une liste de (r, c, sig, alpha2, mh, ml) dans le meme ordre
+    """items : liste de (S, p, alpha2, Lov) ou (S, p, alpha2, Lov, lz) avec Lov = longueurs a utiliser
+    (None : S["L"]) et lz = debut (cm, depuis le vertex) de la zone de lissage relache de chaque fragment
+    (passe 2 : place par rapport a la chute) ; sans lz (ou lz None) : regle d'origine (L_base - lam_end_zone).
+    Renvoie une liste de (r, c, sig, alpha2, mh, ml) dans le meme ordre
     (avec want_G : (r, c, sig, alpha2, mh, ml, G0, G), pour la matrice de resolution)"""
     recs, endws = [], {}
     fac, zone = ctx.a.lam_end_fac, ctx.a.lam_end_zone
-    for n, (S, p, alpha2, Lov) in enumerate(items):
+    for n, it in enumerate(items):
+        S, p, alpha2, Lov = it[0], it[1], it[2], it[3]
+        lz = it[4] if len(it) > 4 else None
         geo = geo_from_params(p, ctx.y_plane)
         Ls = S["L"] if Lov is None else Lov
         recs.append({"tag": n, "phase": S["phase"], "v": geo["v"], "u": geo["u"],
                      "L": Ls, "pads": S["rows"]})
+        if lz is not None:
+            # passe 2 : zone de lissage relache donnee explicitement (noeuds a l >= lz[k])
+            if fac != 1.0:
+                endws[n] = (fac, [max(1, int(np.ceil(lz[k] / ctx.delta - 1.0e-9))) for k in range(2)])
         # lissage relache en fin de trace : noeuds a l >= L_base - zone (L_base = longueur sans rallonge),
         # seulement apres l'affinage de la geometrie (S["dL"] n'existe qu'a partir de extend_chunk)
-        if fac != 1.0 and zone > 0.0 and S.get("dL") is not None:
+        elif fac != 1.0 and zone > 0.0 and S.get("dL") is not None:
             endws[n] = (fac, [max(1, int(np.ceil((Ls[k] - S["dL"][k] - zone) / ctx.delta - 1.0e-9)))
                               for k in range(2)])
     req, rsp = ctx.tmp + "_req.txt", ctx.tmp + "_rsp.bin"
@@ -234,7 +254,7 @@ def evaluate(ctx, items, lam, want_G=False):
     ctx.server.run(req, rsp)
     out = [None] * len(items)
     for tag, mh, ml, A in read_response_iter(rsp):
-        S, p, alpha2, Lov = items[tag]
+        S, alpha2 = items[tag][0], items[tag][2]
         Aw, yw = ctx.wh.apply(S["pids"], S["nts"], A, S["y"])
         if S["wcol"] is not None:                 # couronne 1 : contrainte faible (--ring1_k)
             Aw = Aw * S["wcol"][None, :]
@@ -363,6 +383,7 @@ def extend_chunk(ctx, chunk, lam, a):
     for S, rr in zip(chunk, res):
         S["M0"] = (rr[4], rr[5])
         S["alpha2_f"] = rr[3]
+        S["c1"] = (rr[1], rr[4], rr[5])          # profil de la derniere evaluation (sert a la passe 2)
         st = tail_state(rr[1], rr[2], rr[4], rr[5], a.n_tail, a.f_tail)
         S["notc"] = [s[0] for s in st]
         S["tailr"] = [s[1] for s in st]
@@ -385,10 +406,64 @@ def extend_chunk(ctx, chunk, lam, a):
         items = [(S, S["p"], S["alpha2_f"], [S["Lb"][k] + S["dL"][k] for k in range(2)]) for S in act]
         res = evaluate(ctx, items, lam)
         for S, rr in zip(act, res):
+            S["c1"] = (rr[1], rr[4], rr[5])
             st = tail_state(rr[1], rr[2], rr[4], rr[5], a.n_tail, a.f_tail)
             S["notc"] = [s[0] for s in st]
             S["tailr"] = [s[1] for s in st]
             S["tails"] = [s[2] for s in st]
+
+
+# ---------------------------------------------------------------------------
+# passe 2 : grille et zone de lissage relache placees par rapport a la chute du profil de la passe 1
+# ---------------------------------------------------------------------------
+def pass2_chunk(ctx, chunk, lam, a):
+    """A appeler apres extend_chunk (meme lam). Pour chaque fragment :
+      l10_1 = end_pos(profil de la passe 1, delta, end_frac) ;
+      si a.pass2 et l10_1 mesurable : grille Lf = l10_1 + l_tail, zone de lissage relache l >= lz = l10_1 - zone_before ;
+      sinon (passe 2 desactivee, ou chute non mesurable) : grille et zone de la passe 1 (Lf = Lb + dL, lz = None).
+    Pose S["l10_1"], S["Lf"], S["lz"] (None si aucun fragment en passe 2), S["p2"] (par fragment : passe 2 appliquee).
+    Avec a.pass2 : une evaluation (alpha2 de la passe 1) donne l10_2 = position de chute du profil final,
+    S["l10_2"] (nan sinon), pour le controle de stabilite l10_2 - l10_1."""
+    for S in chunk:
+        c, mh, ml = S["c1"]
+        cs = [c[:mh], c[mh:]]
+        S["l10_1"] = [end_pos(cs[k], ctx.delta, a.end_frac) for k in range(2)]
+        Lf, lz, ok = [], [], []
+        for k in range(2):
+            l10 = S["l10_1"][k]
+            if a.pass2 and np.isfinite(l10):
+                Lf.append(l10 + a.l_tail)
+                lz.append(l10 - a.zone_before)
+                ok.append(True)
+            else:
+                Lf.append(S["Lb"][k] + S["dL"][k])
+                lz.append(S["Lb"][k] - a.lam_end_zone)        # regle d'origine, exprimee en l
+                ok.append(False)
+        S["Lf"], S["p2"] = Lf, ok
+        S["lz"] = lz if any(ok) else None
+        S["l10_2"] = [np.nan, np.nan]
+    if not a.pass2:
+        return
+    items = [(S, S["p"], S["alpha2_f"], S["Lf"], S["lz"]) for S in chunk]
+    res = evaluate(ctx, items, lam)
+    for S, rr in zip(chunk, res):
+        c, mh, ml = rr[1], rr[4], rr[5]
+        S["l10_2"] = [end_pos(c[:mh], ctx.delta, a.end_frac), end_pos(c[mh:], ctx.delta, a.end_frac)]
+
+
+def end_cut(c):
+    """troncature de fin : coupe au premier noeud <= 0 apres le maximum.
+    Renvoie (n_garde, n_coupe, n_pos_coupe) : noeuds gardes, noeuds coupes, noeuds > 0 parmi les coupes."""
+    c = np.asarray(c, dtype=float)
+    n = len(c)
+    if n == 0:
+        return 0, 0, 0
+    im = int(np.argmax(c))
+    z = np.nonzero(c[im + 1:] <= 0.0)[0]
+    if len(z) == 0:
+        return n, 0, 0
+    j = im + 1 + int(z[0])
+    return j, n - j, int((c[j:] > 0.0).sum())
 
 
 # ---------------------------------------------------------------------------
@@ -445,6 +520,16 @@ def add_common_args(p):
                         "est gonfle k fois (k = seuil en sigma, 4 = read_thr_sigma, defaut) ; 0 = couronne 1 libre")
     p.add_argument("--ring_fac", type=float, default=1.5,
                    help="rayon de voisinage des couronnes, en pitchs (distance entre centres < ring_fac x pitch)")
+    p.add_argument("--pass2", type=int, default=0,
+                   help="1 = passe 2 : profil final sur une grille l10 + l_tail, lissage relache sur l >= l10 - zone_before "
+                        "(l10 mesure sur le profil de la passe 1) ; 0 = comportement d'origine (defaut). "
+                        "Diagnostic de refine_geom.py seulement (refuse par prod_refine.py)")
+    p.add_argument("--l_tail", type=str, default="1.0",
+                   help="passe 2 : longueur de grille au-dela de l10 (cm) ; refine_geom.py accepte une liste (0.6,1.0,1.5)")
+    p.add_argument("--zone_before", type=str, default="0.7",
+                   help="passe 2 : debut de la zone de lissage relache, avant l10 (cm), la zone va jusqu'a la fin de la "
+                        "grille ; refine_geom.py accepte une liste")
+    p.add_argument("--end_frac", type=float, default=0.10, help="passe 2 : seuil (fraction du max) qui definit l10")
 
 
 def parse_free(a):
@@ -619,37 +704,44 @@ def main():
               "(rallonge comprise), profils finaux seulement ; --lam_end_fac 1 = lissage uniforme"
               % (a.lam_end_fac, a.lam_end_zone))
 
+    # configurations de la phase B : sans passe 2, une seule (sorties <out>_*, comme avant) ; avec --pass2 1, la
+    # reference (sans passe 2, sorties <out>_ref_*) puis chaque couple (l_tail, zone_before) (sorties <out>_lt<..>_zb<..>_*)
+    lts = [float(s) for s in a.l_tail.split(",") if s.strip()]
+    zbs = [float(s) for s in a.zone_before.split(",") if s.strip()]
+    if a.pass2:
+        if not lts or not zbs:
+            sys.exit("--pass2 1 demande au moins une valeur de --l_tail et de --zone_before")
+        configs = [(0, np.nan, np.nan, "_ref")] + [(1, lt, zb, "_lt%g_zb%g" % (lt, zb)) for lt in lts for zb in zbs]
+        print("[refine_geom] passe 2 : grille finale l10 + l_tail, lissage relache (x %g) sur l >= l10 - zone_before, "
+              "l10 a %.0f %% du max (profil de la passe 1, geometrie affinee) ; meme grille pour les trois geometries ; "
+              "l_tail = %s cm, zone_before = %s cm : %d configuration(s) + la reference, geometrie calculee une seule fois"
+              % (a.lam_end_fac, 100.0 * a.end_frac, lts, zbs, len(configs) - 1))
+    else:
+        configs = [(0, np.nan, np.nan, "")]
+
     server = Server(a.exe, a.cfg, a.exe_args.split())
     ctx = Ctx(a, server, wh, step, a.delta, a.y_plane, a.out)
-    prof_rows, plots, geom_rows, diag_rows, chg_rows = [], {}, [], [], []
-    win_rows, winprof_rows, wplots, wm_cache, flag_rows = [], [], {}, {}, []
-    fin_rows = []
-    try:
+    geom_rows = []
+
+    def run_config():
+        """profils finaux, tableaux et resume pour la configuration courante (a.pass2, a.l_tail, a.zone_before, a.out) ;
+        la geometrie, les longueurs et la passe 1 (rallonge) sont deja calculees (phase A), communes a toutes."""
+        prof_rows, plots, diag_rows, chg_rows = [], {}, [], []
+        win_rows, winprof_rows, wplots, wm_cache, flag_rows = [], [], {}, {}, []
+        fin_rows = []
         for c0 in range(0, len(states), a.chunk):
             chunk = states[c0:c0 + a.chunk]
-            refine_chunk(ctx, chunk, a.lam_geom, free, a.max_iter, a.tol)
-            print("[refine_geom] evenements %d-%d : chi2/ndl %.3f -> %.3f (mediane), iterations : mediane %d"
-                  % (chunk[0]["event"], chunk[-1]["event"], np.median([S["chi2d0"] for S in chunk]),
-                     np.median([S["chi2d1"] for S in chunk]), int(np.median([S["nit"] for S in chunk]))))
-            # profils finaux : depart, affine, vrai
-            # (lrecalc : L recalcule avec la geometrie affinee (resp. vraie), meme marge lmargin)
-            for S in chunk:
-                S["Lr"], S["Lt"] = None, None
-                if a.lrecalc:
-                    evxy = {"x": S["px"], "y": S["py"]}
-                    for key, pp in (("Lr", S["p"]), ("Lt", S["pt"])):
-                        gg = geo_from_params(pp, a.y_plane)
-                        Lk = [half_length(gg, k, evxy, S["amp"], a.y_plane, thr, a.k_end,
-                                          a.axis_dist * pitch, a.lmargin) for k in range(2)]
-                        if Lk[0] is not None and Lk[1] is not None:
-                            S[key] = Lk
-            # test de confinement et rallonge (geometrie affinee, lissage des figures) ; meme grille ensuite pour
-            # tous les lissages et les trois geometries d'un evenement
-            extend_chunk(ctx, chunk, lam_plot, a)
+            pass2_chunk(ctx, chunk, lam_plot, a)
             for lam in lams:
                 is_plot_lam = (lam == lam_plot) or (lam_plot not in lams and lam == lams[0])
                 items = []
                 for S in chunk:
+                    if a.pass2:
+                        # passe 2 : meme grille (Lf), meme zone (lz) et meme alpha2 pour les trois geometries
+                        items += [(S, S["p0"], S["alpha2_f"], S["Lf"], S["lz"]),
+                                  (S, S["p"], S["alpha2_f"], S["Lf"], S["lz"]),
+                                  (S, S["pt"], S["alpha2_f"], S["Lf"], S["lz"])]
+                        continue
                     ext_evt = any(d > 0.0 for d in S["dL"])
                     a2 = S["alpha2_f"] if ext_evt else None
                     Lt0 = S["Lt"] if S["Lt"] is not None else S["L"]
@@ -672,10 +764,15 @@ def main():
                                 dEk = dEt[S["geot"]["truth"][k]]
                                 nz = np.nonzero(dEk > 0)[0]
                                 Ltrue = step * (nz[-1] + 1) if len(nz) else 0.0
+                                n_keep, n_cut, n_poscut = end_cut(cs[k])
+                                uk = geo_from_params(S["p"], a.y_plane)["u"][k]
                                 flag_rows.append([i, k, 1.0 if S["dL"][k] > 0.0 else 0.0, S["dL"][k],
                                                   1.0 if S["notc"][k] else 0.0, S["tailr"][k], S["tails"][k],
                                                   Ltrue - (S["M0"][k] - 1) * a.delta, Ltrue - (M - 1) * a.delta,
-                                                  1.0 if any(d > 0.0 for d in S["dL"]) else 0.0])
+                                                  1.0 if any(d > 0.0 for d in S["dL"]) else 0.0,
+                                                  1.0 if S["p2"][k] else 0.0, S["l10_1"][k],
+                                                  S["l10_2"][k] - S["l10_1"][k], S["Lf"][k], S["Lf"][k] - S["L"][k],
+                                                  float(np.hypot(uk[0], uk[1])), M, n_keep, n_cut, n_poscut])
                             wgt = np.full(M, a.delta); wgt[0] = 0.5 * a.delta
                             Qt = float((qtr * wgt).sum())
                             Qe.append(float((cs[k] * wgt).sum()))
@@ -758,6 +855,307 @@ def main():
                             chg_rows.append([S["pq_side"][0], Qe[0], S["pq_side"][1], Qe[1]])
                         if is_plot_lam:
                             plots[(i, mode)] = (cs, ss, qt, S["geot"]["truth"])
+
+        gcols = ["event", "n_iter", "chi2d_start", "chi2d_ref", "ang0_start", "ang1_start", "ang0_ref", "ang1_ref",
+                 "dx_start", "dz_start", "dx_ref", "dz_ref"]
+        pcols = ["event", "geom(0=depart,1=affine,2=vrai)", "lam", "chi2_dof", "dQ_frag0", "rms_frag0", "dQ_frag1", "rms_frag1",
+                 "Qest_frag0", "Qpq_frag0", "Qest_frag1", "Qpq_frag1",
+                 "rallonge_frag0", "fin_non_contenue_frag0", "rallonge_frag1", "fin_non_contenue_frag1"]
+        dcols = ["event", "geom(1=affine,2=vrai)", "lam", "frag", "rms_total", "rms_biais_lissage", "rms_stat", "rms_stat_prevu"]
+        G = np.array(geom_rows, dtype=float)
+        P = np.array(prof_rows, dtype=float)
+        DG = np.array(diag_rows, dtype=float)
+        np.savetxt(a.out + "_geom.csv", G, delimiter=",", header=",".join(gcols), comments="")
+        np.savetxt(a.out + "_prof.csv", P, delimiter=",", header=",".join(pcols), comments="")
+        np.savetxt(a.out + "_diag.csv", DG, delimiter=",", header=",".join(dcols), comments="")
+        if flag_rows:
+            FL = np.array(flag_rows, dtype=float)
+            flcols = ["event", "frag", "rallonge", "ext_cm", "fin_non_contenue", "queue_sur_max", "sigma_queue_sur_max",
+                      "deficit_initial_cm", "deficit_final_cm", "evt_rallonge",
+                      "passe2", "l10_passe1_cm", "l10_shift_cm", "L_grille_cm", "L_grille_moins_L_selection_cm", "uxy",
+                      "n_noeuds_grille", "n_gardes", "n_coupes", "n_pos_coupes"]
+            np.savetxt(a.out + "_flags.csv", FL, delimiter=",", header=",".join(flcols), comments="")
+        if win_rows:
+            WS = np.array(win_rows, dtype=float)
+            wscols = ["event", "geom(1=affine,2=vrai)", "lam", "frag", "rms_fenetre", "bruit_prevu", "rms_tnoeuds_tfenetre"]
+            np.savetxt(a.out + "_wsum.csv", WS, delimiter=",", header=",".join(wscols), comments="")
+        if fin_rows:
+            FN = np.array(fin_rows, dtype=float)
+            fncols = ["event", "geom(1=affine,2=vrai)", "lam", "frag", "L_vrai_cm",
+                      "rms_fin", "biais_fin", "stat_fin", "rms_reste", "biais_reste", "stat_reste",
+                      "rmsfen_fin", "rmsfen_reste", "dL10_cm", "dL25_cm"]
+            np.savetxt(a.out + "_fin.csv", FN, delimiter=",", header=",".join(fncols), comments="")
+        if winprof_rows:
+            WP = np.array(winprof_rows, dtype=float)
+            wpcols = ["event", "frag", "l_cm", "q_fen_est", "sigma_prevu", "q_fen_vrai", "q_noeud_vrai", "fenetre_entiere",
+                      "zone_rallongee", "rallonge", "fin_non_contenue", "evt_rallonge"]
+            np.savetxt(a.out + "_win.csv", WP, delimiter=",", header=",".join(wpcols), comments="")
+
+        print("\n=== Geometrie : %d evenements (ecartes : %s) ===" % (len(G), skipped if skipped else "aucun"))
+        print("chi2/ndl (donnees, lam_geom = %g) : depart %.3f -> affine %.3f (mediane) ; iterations : mediane %d, max %d"
+              % (a.lam_geom, np.median(G[:, 2]), np.median(G[:, 3]), int(np.median(G[:, 1])), int(G[:, 1].max())))
+        print("                                      mediane     68 %      95 %")
+        for name, v0, v1, unit in (("angle 3D (2 fragments)", np.concatenate([G[:, 4], G[:, 5]]), np.concatenate([G[:, 6], G[:, 7]]), "deg"),
+                                   ("x_v", G[:, 8], G[:, 10], "cm"), ("z_v", G[:, 9], G[:, 11], "cm")):
+            print("  %-22s depart   %9.3f %9.3f %9.3f  %s" % ((name,) + pct(v0) + (unit,)))
+            print("  %-22s affine   %9.3f %9.3f %9.3f  %s" % ((name,) + pct(v1) + (unit,)))
+
+        print("\n=== Profils (erreur rms / maximum du profil vrai ; |dQ| = erreur relative sur la charge totale) ===")
+        print("geometrie  lam        chi2/ndl   rms : med   68%    95%    >10%    |dQ| : med   95%")
+        for v, name in ((0, "depart"), (1, "affinee"), (2, "vraie")):
+            for lam in lams:
+                sel = (P[:, 1] == v) & (P[:, 2] == lam)
+                if not sel.any():
+                    continue
+                r = P[sel]
+                rms = np.concatenate([r[:, 5], r[:, 7]])
+                dq = np.concatenate([r[:, 4], r[:, 6]])
+                m, p68, p95 = pct(rms)
+                q = pct(dq)
+                fr = float(np.mean(rms[np.isfinite(rms)] > 0.10))
+                print("%-9s  %-9g  %8.3f   %13.3f %6.3f %6.3f  %5.1f %%   %12.4f %6.4f"
+                      % (name, lam, np.median(r[:, 3]), m, p68, p95, 100.0 * fr, q[0], q[2]))
+
+        if flag_rows:
+            FL = np.array(flag_rows, dtype=float)
+            nfr = len(FL)
+            isr, notc, di, dfin = FL[:, 2] > 0, FL[:, 4] > 0, FL[:, 7], FL[:, 8]
+            DEFT = a.delta                                    # deficit significatif : au moins un noeud
+            print("\n=== Fin de profil : confinement et rallonges (geometrie affinee, lam = %g) ===" % lam_plot)
+            print("critere : moyenne des %d derniers noeuds > %.0f %% du max du fragment => fin non contenue ;" % (a.n_tail, 100.0 * a.f_tail))
+            print("rallonge par pas de %.2f cm jusqu'a %.2f cm (--ext %d). Drapeaux par fragment : %s_flags.csv ;"
+                  % (a.ext_step, a.ext_max, a.ext, a.out))
+            print("par noeud : colonne zone_rallongee de %s_win.csv." % a.out)
+            print("fragments rallonges : %d / %d" % (int(isr.sum()), nfr))
+            for r in FL[isr]:
+                print("  rallonge : evt %d frag %d  +%.2f cm  (queue/max %.3f, deficit vs verite %+.2f -> %+.2f cm)"
+                      % (int(r[0]), int(r[1]), r[3], r[5], r[7], r[8]))
+            if notc.any():
+                print("ATTENTION : fin de profil NON CONTENUE (apres rallonge) pour %d fragment(s) : le range n'est pas mesurable :" % int(notc.sum()))
+                for r in FL[notc]:
+                    print("  ATTENTION evt %d frag %d : queue/max = %.3f (sigma %.3f), rallonge %.2f cm"
+                          % (int(r[0]), int(r[1]), r[5], r[6], r[3]))
+            else:
+                print("fin non contenue apres rallonge : aucun fragment")
+            print("validation par la verite (deficit initial = L_vrai(dE > 0) - fin de grille de depart ; significatif si > %.2f cm) :" % DEFT)
+            print("  rallonge et deficit initial significatif (detection juste)     : %d" % int((isr & (di > DEFT)).sum()))
+            print("  rallonge sans deficit initial significatif (fausse alerte)     : %d" % int((isr & (di <= DEFT)).sum()))
+            print("  pas de rallonge malgre un deficit initial significatif (rate)  : %d" % int((~isr & (di > DEFT)).sum()))
+            print("  deficit apres rallonge : max %+.3f cm ; fragments encore en deficit significatif : %d"
+                  % (float(dfin.max()), int((dfin > DEFT).sum())))
+            # passe 2 et troncature de fin (colonnes 10 a 19 de _flags.csv ; profils a lam = lams[0])
+            p2 = FL[:, 10] > 0
+            print("\n=== Passe 2 et troncature de fin (geometrie affinee, lam = %g) ===" % lams[0])
+            if a.pass2:
+                print("passe 2 : l_tail = %.2f cm, zone_before = %.2f cm, end_frac = %.2f ; fragments en passe 2 : %d / %d"
+                      % (a.l_tail, a.zone_before, a.end_frac, int(p2.sum()), nfr))
+                sh = FL[p2, 12]
+                print("  stabilite de la chute |l10_2 - l10_1| (cm) : mediane %.4f  68 %% %.4f  95 %% %.4f  ; mediane signee %+.4f"
+                      % (pct(sh) + (float(np.nanmedian(sh)) if len(sh) else np.nan,)))
+                dsel = FL[p2, 14]
+                print("  grille au-dela du segment de selection des pads (L_grille - L_selection, cm) : "
+                      "mediane %+.3f, 95 %% %+.3f, max %+.3f ; > 0.5 cm : %d fragment(s)"
+                      % (float(np.median(dsel)), float(np.percentile(dsel, 95)), float(dsel.max()), int((dsel > 0.5).sum()))
+                      if len(dsel) else "  (aucun fragment en passe 2)")
+            else:
+                print("passe 2 desactivee (--pass2 0) : troncature evaluee sur les profils d'origine")
+            nc = FL[:, 18]
+            print("  noeuds coupes par fragment : moyenne %.2f, ecart-type %.2f, max %d ; noeuds > 0 parmi les coupes : %d au total"
+                  % (float(nc.mean()), float(nc.std()), int(nc.max()), int(FL[:, 19].sum())))
+            for lo, hi in ((0.0, 0.5), (0.5, 0.7), (0.7, 0.87), (0.87, 1.01)):
+                s = (FL[:, 15] >= lo) & (FL[:, 15] < hi)
+                if s.any():
+                    print("    uxy dans [%.2f, %.2f[ : %5d fragments, noeuds coupes : moyenne %.2f, ecart-type %.2f"
+                          % (lo, min(hi, 1.0), int(s.sum()), float(nc[s].mean()), float(nc[s].std())))
+
+        print("\n=== Diagnostic biais de lissage / variance (rms / max du profil vrai, medianes) ===")
+        print("R = (G0+P)^-1 G0 (estimateur lineaire) ; biais de lissage : R.verite - verite ; stat (mesure) :")
+        print("ajuste - R.verite (contient l'effet de c >= 0) ; stat (prevu) : sqrt(diag((G0+P)^-1 G0 (G0+P)^-1)).")
+        print("geometrie  lam        rms total   biais lissage   stat (mesure)   stat (prevu)")
+        for v, name in ((1, "affinee"), (2, "vraie")):
+            for lam in lams:
+                sel = (DG[:, 1] == v) & (DG[:, 2] == lam)
+                if not sel.any():
+                    continue
+                r = DG[sel]
+                print("%-9s  %-9g  %9.4f   %13.4f   %13.4f   %12.4f"
+                      % (name, lam, np.median(r[:, 4]), np.median(r[:, 5]), np.median(r[:, 6]), np.median(r[:, 7])))
+
+        if fin_rows:
+            FN = np.array(fin_rows, dtype=float)
+            print("\n=== Diagnostic local de fin de profil (medianes, rms / max du profil vrai) ===")
+            print("zone de fin : noeuds a l >= L_vrai - %.2f cm jusqu'a la fin de la grille (L_vrai = fin des dE > 0) ;" % a.end_zone)
+            print("reste : tous les autres noeuds. biais = R.verite - verite ; stat = ajuste - R.verite ; fen = profil fenetre.")
+            print("dL10, dL25 = position de fin ajustee - vraie, a 10 % et 25 % du max (cm) ; |dL| : mediane, 68 %, 95 %.")
+            print("geometrie  lam        zone    rms     biais   stat    rms fen    |dL10| : med   68%    95%   signe med   |dL25| : med")
+            for v, name in ((1, "affinee"), (2, "vraie")):
+                for lam in lams:
+                    sel = (FN[:, 1] == v) & (FN[:, 2] == lam)
+                    if not sel.any():
+                        continue
+                    r = FN[sel]
+                    m10, p10, q10 = pct(r[:, 13])
+                    sg10 = float(np.nanmedian(r[:, 13]))
+                    m25 = pct(r[:, 14])[0]
+                    print("%-9s  %-9g  fin    %7.4f %7.4f %7.4f %7.4f      %13.3f %6.3f %6.3f   %+8.3f   %13.3f"
+                          % (name, lam, np.nanmedian(r[:, 5]), np.nanmedian(r[:, 6]), np.nanmedian(r[:, 7]),
+                             np.nanmedian(r[:, 11]), m10, p10, q10, sg10, m25))
+                    print("%-9s  %-9g  reste  %7.4f %7.4f %7.4f %7.4f"
+                          % (name, lam, np.nanmedian(r[:, 8]), np.nanmedian(r[:, 9]), np.nanmedian(r[:, 10]),
+                             np.nanmedian(r[:, 12])))
+            nn = int(np.sum(~np.isfinite(FN[(FN[:, 1] == 1) & (FN[:, 2] == lams[0])][:, 13])))
+            if nn:
+                print("(%d fragment(s) sans position de fin a 10 %% mesurable : fin non contenue dans la grille)" % nn)
+
+        if win_rows:
+            WS = np.array(win_rows, dtype=float)
+            print("\n=== Profils fenetres : moyenne glissante w = %.2f cm, sortie au pas delta = %.2f cm ===" % (a.win, a.delta))
+            print("rms de (estime - vrai fenetre) / max du vrai fenetre, noeuds a fenetre entiere ; vrai fenetre =")
+            print("fenetre appliquee aux voxels de /H/dE,/L/dE ; bruit prevu = sqrt(diag(S Cov S^T)) (sans c >= 0).")
+            print("geometrie  lam        rms : med    68%     95%     bruit prevu (med)")
+            for v, name in ((1, "affinee"), (2, "vraie")):
+                for lam in lams:
+                    sel = (WS[:, 1] == v) & (WS[:, 2] == lam)
+                    if not sel.any():
+                        continue
+                    r = WS[sel]
+                    m, p68, p95 = pct(r[:, 4])
+                    print("%-9s  %-9g  %9.4f %7.4f %7.4f   %13.4f" % (name, lam, m, p68, p95, np.median(r[:, 5])))
+            sel = (WS[:, 1] == 1) & (WS[:, 2] == lams[0])
+            if sel.any():
+                m, p68, p95 = pct(WS[sel][:, 6])
+                print("structure vraie entre les noeuds et la fenetre, rms(t_noeuds - t_fenetre)/max :")
+                print("  mediane %.4f  68%% %.4f  95%% %.4f  (fluctuations de dE seul : straggling simule, sans Fano ni bruit)"
+                      % (m, p68, p95))
+
+        if chg_rows:
+            C = np.array(chg_rows, dtype=float)
+            qp = [C[:, 0], C[:, 2], C[:, 0] + C[:, 2]]
+            qe = [C[:, 1], C[:, 3], C[:, 1] + C[:, 3]]
+            print("\n=== Charge : ajustement vs charge arrivee sur les pads (geometrie affinee, lam = %g) ===" % lam_plot)
+            print("Qpq (par fragment) = somme de /P/pq sur les pads ecrits du demi-plan du fragment.")
+            print("Reserves : pads sous le seuil absents de pq ; pres du vertex la diffusion melange les demi-plans")
+            print("(le total n'a pas ce probleme).")
+            print("(Qest-Qpq)/Qpq :          mediane     68 %      95 %")
+            for k, name in ((0, "fragment 0"), (1, "fragment 1"), (2, "total")):
+                d = qe[k] / qp[k] - 1.0
+                sm = float(np.median(d))
+                print("  %-22s %+9.4f %9.4f %9.4f" % ((name, sm) + pct(d)[1:]))
+        print("\nTableaux : %s_geom.csv, %s_prof.csv, %s_diag.csv, %s_flags.csv%s" %
+              (a.out, a.out, a.out, a.out, (", %s_wsum.csv, %s_win.csv" % (a.out, a.out)) if win_rows else ""))
+        if fin_rows:
+            print("diagnostic de fin : %s_fin.csv" % a.out)
+
+        if chg_rows:
+            import matplotlib
+            matplotlib.use("Agg")
+            import matplotlib.pyplot as plt
+            C = np.array(chg_rows, dtype=float)
+            pts = [(C[:, 0], C[:, 1], "C0", "o", "fragment 0"),
+                   (C[:, 2], C[:, 3], "C1", "s", "fragment 1"),
+                   (C[:, 0] + C[:, 2], C[:, 1] + C[:, 3], "k", "^", "total")]
+            fig, ax = plt.subplots(1, 2, figsize=(11, 4.2))
+            for qp_, qe_, col, mk, lab in pts:
+                ax[0].plot(qp_, qe_, mk, color=col, ms=4, mfc="none", label=lab)
+                ax[1].plot(qp_, 100.0 * (qe_ / qp_ - 1.0), mk, color=col, ms=4, mfc="none", label=lab)
+            lim = [0.0, 1.05 * max(float((C[:, 0] + C[:, 2]).max()), float((C[:, 1] + C[:, 3]).max()))]
+            ax[0].plot(lim, lim, "k--", lw=0.8)
+            ax[0].set_xlim(lim); ax[0].set_ylim(lim)
+            ax[0].set_xlabel("Qpq (e-) : somme de /P/pq du demi-plan"); ax[0].set_ylabel("Qest (e-) : integrale du profil ajuste")
+            ax[0].set_title("charge par fragment (geometrie affinee, lam=%g)" % lam_plot)
+            ax[1].axhline(0.0, color="k", lw=0.8, ls="--")
+            ax[1].set_xlabel("Qpq (e-)"); ax[1].set_ylabel("(Qest - Qpq) / Qpq (%)")
+            ax[1].set_title("ecart relatif")
+            ax[0].legend(fontsize=8); ax[1].legend(fontsize=8)
+            fig.tight_layout()
+            fig.savefig(a.out + "_charge.png", dpi=110)
+            plt.close(fig)
+            print("figure : %s_charge.png" % a.out)
+
+        if a.plot_n > 0 and plots:
+            import matplotlib
+            matplotlib.use("Agg")
+            import matplotlib.pyplot as plt
+            colors = {"est0": "C0", "ref": "C2", "true": "C3"}
+            labels = {"est0": "geometrie estimee (depart)", "ref": "geometrie affinee", "true": "geometrie vraie"}
+            events = sorted(set(k[0] for k in plots))[:a.plot_n]
+            for i in events:
+                fig, ax = plt.subplots(1, 2, figsize=(11, 4))
+                qbest = [None, None]
+                names = None
+                for mode in ("est0", "ref", "true"):
+                    if (i, mode) not in plots:
+                        continue
+                    cs, ss, qt, names = plots[(i, mode)]
+                    for k in range(2):
+                        l = np.arange(len(cs[k])) * a.delta
+                        ax[k].fill_between(l, cs[k] - ss[k], cs[k] + ss[k], color=colors[mode], alpha=0.12)
+                        ax[k].plot(l, cs[k], "o-", color=colors[mode], ms=3, label=labels[mode])
+                        if qbest[k] is None or len(qt[k]) > len(qbest[k]):
+                            qbest[k] = qt[k]
+                for k in range(2):
+                    ax[k].plot(np.arange(len(qbest[k])) * a.delta, qbest[k], "k.-", ms=3, label="verite (moyenne sur chapeaux)")
+                    ax[k].set_xlabel("l (cm)"); ax[k].set_ylabel("e-/cm")
+                    ax[k].set_title("fragment %d (%s), evt %d, lam=%g" % (k, names[k], i, lam_plot))
+                ax[0].legend(fontsize=7)
+                fig.tight_layout()
+                fig.savefig("%s_evt%d.png" % (a.out, i), dpi=110)
+                plt.close(fig)
+            print("figures : %s_evt*.png" % a.out)
+            # profils fenetres (geometrie affinee, lam = lam_plot)
+            wevents = sorted(set(k[0] for k in wplots))[:a.plot_n]
+            for i in wevents:
+                fig, ax = plt.subplots(1, 2, figsize=(11, 4))
+                for k in range(2):
+                    if (i, k) not in wplots:
+                        continue
+                    qw, sw, tw, tn, m0k, rallk, notck = wplots[(i, k)]
+                    l = np.arange(len(qw)) * a.delta
+                    if rallk:
+                        ax[k].axvline((m0k - 1) * a.delta, color="C1", ls="--", lw=1.0, label="fin de grille initiale")
+                    ax[k].plot(l, tn, ".", color="0.6", ms=4, label="verite aux noeuds (non fenetree)")
+                    ax[k].fill_between(l, qw - sw, qw + sw, color="C2", alpha=0.2)
+                    ax[k].plot(l, qw, "o-", color="C2", ms=3, label="ajuste, fenetre %.1f mm" % (10 * a.win))
+                    ax[k].plot(l, tw, "k.-", ms=3, label="verite, meme fenetre")
+                    ax[k].set_xlabel("l (cm)"); ax[k].set_ylabel("e-/cm")
+                    tit = "fragment %d, evt %d, lam=%g (geometrie affinee)" % (k, i, lam_plot)
+                    if rallk:
+                        tit += "\nGRILLE RALLONGEE"
+                    if notck:
+                        tit += "\nATTENTION : FIN NON CONTENUE"
+                    ax[k].set_title(tit, color="C3" if (rallk or notck) else "k", fontsize=9)
+                ax[0].legend(fontsize=7)
+                fig.tight_layout()
+                fig.savefig("%s_wevt%d.png" % (a.out, i), dpi=110)
+                plt.close(fig)
+            if wevents:
+                print("figures : %s_wevt*.png (bande = bruit prevu)" % a.out)
+
+
+
+    try:
+        # phase A (une seule fois) : geometrie, longueurs, passe 1 (test de confinement et rallonge)
+        for c0 in range(0, len(states), a.chunk):
+            chunk = states[c0:c0 + a.chunk]
+            refine_chunk(ctx, chunk, a.lam_geom, free, a.max_iter, a.tol)
+            print("[refine_geom] evenements %d-%d : chi2/ndl %.3f -> %.3f (mediane), iterations : mediane %d"
+                  % (chunk[0]["event"], chunk[-1]["event"], np.median([S["chi2d0"] for S in chunk]),
+                     np.median([S["chi2d1"] for S in chunk]), int(np.median([S["nit"] for S in chunk]))))
+            # profils finaux : depart, affine, vrai
+            # (lrecalc : L recalcule avec la geometrie affinee (resp. vraie), meme marge lmargin)
+            for S in chunk:
+                S["Lr"], S["Lt"] = None, None
+                if a.lrecalc:
+                    evxy = {"x": S["px"], "y": S["py"]}
+                    for key, pp in (("Lr", S["p"]), ("Lt", S["pt"])):
+                        gg = geo_from_params(pp, a.y_plane)
+                        Lk = [half_length(gg, k, evxy, S["amp"], a.y_plane, thr, a.k_end,
+                                          a.axis_dist * pitch, a.lmargin) for k in range(2)]
+                        if Lk[0] is not None and Lk[1] is not None:
+                            S[key] = Lk
+            # test de confinement et rallonge (geometrie affinee, lissage des figures) ; meme grille ensuite pour
+            # tous les lissages et les trois geometries d'un evenement
+            extend_chunk(ctx, chunk, lam_plot, a)
             for S in chunk:
                 gt_, g0_, g1_ = S["geot"], geo_from_params(S["p0"], a.y_plane), geo_from_params(S["p"], a.y_plane)
                 geom_rows.append([S["event"], S["nit"], S["chi2d0"], S["chi2d1"]]
@@ -765,257 +1163,18 @@ def main():
                                  + [angle_deg(g1_["u"][k], gt_["u"][k]) for k in range(2)]
                                  + [g0_["v"][0] - gt_["v"][0], g0_["v"][2] - gt_["v"][2],
                                     g1_["v"][0] - gt_["v"][0], g1_["v"][2] - gt_["v"][2]])
+        # phase B : une configuration apres l'autre (reference, puis chaque couple l_tail, zone_before)
+        out_base = a.out
+        for (p2f, lt, zb, suffix) in configs:
+            a.pass2, a.l_tail, a.zone_before, a.out = p2f, lt, zb, out_base + suffix
+            print("\n" + "#" * 100)
+            if p2f:
+                print("[refine_geom] configuration %s : passe 2, l_tail = %.2f cm, zone_before = %.2f cm" % (a.out, lt, zb))
+            else:
+                print("[refine_geom] configuration %s : reference (sans passe 2)" % a.out)
+            run_config()
     finally:
         server.close()
-
-    gcols = ["event", "n_iter", "chi2d_start", "chi2d_ref", "ang0_start", "ang1_start", "ang0_ref", "ang1_ref",
-             "dx_start", "dz_start", "dx_ref", "dz_ref"]
-    pcols = ["event", "geom(0=depart,1=affine,2=vrai)", "lam", "chi2_dof", "dQ_frag0", "rms_frag0", "dQ_frag1", "rms_frag1",
-             "Qest_frag0", "Qpq_frag0", "Qest_frag1", "Qpq_frag1",
-             "rallonge_frag0", "fin_non_contenue_frag0", "rallonge_frag1", "fin_non_contenue_frag1"]
-    dcols = ["event", "geom(1=affine,2=vrai)", "lam", "frag", "rms_total", "rms_biais_lissage", "rms_stat", "rms_stat_prevu"]
-    G = np.array(geom_rows, dtype=float)
-    P = np.array(prof_rows, dtype=float)
-    DG = np.array(diag_rows, dtype=float)
-    np.savetxt(a.out + "_geom.csv", G, delimiter=",", header=",".join(gcols), comments="")
-    np.savetxt(a.out + "_prof.csv", P, delimiter=",", header=",".join(pcols), comments="")
-    np.savetxt(a.out + "_diag.csv", DG, delimiter=",", header=",".join(dcols), comments="")
-    if flag_rows:
-        FL = np.array(flag_rows, dtype=float)
-        flcols = ["event", "frag", "rallonge", "ext_cm", "fin_non_contenue", "queue_sur_max", "sigma_queue_sur_max",
-                  "deficit_initial_cm", "deficit_final_cm", "evt_rallonge"]
-        np.savetxt(a.out + "_flags.csv", FL, delimiter=",", header=",".join(flcols), comments="")
-    if win_rows:
-        WS = np.array(win_rows, dtype=float)
-        wscols = ["event", "geom(1=affine,2=vrai)", "lam", "frag", "rms_fenetre", "bruit_prevu", "rms_tnoeuds_tfenetre"]
-        np.savetxt(a.out + "_wsum.csv", WS, delimiter=",", header=",".join(wscols), comments="")
-    if fin_rows:
-        FN = np.array(fin_rows, dtype=float)
-        fncols = ["event", "geom(1=affine,2=vrai)", "lam", "frag", "L_vrai_cm",
-                  "rms_fin", "biais_fin", "stat_fin", "rms_reste", "biais_reste", "stat_reste",
-                  "rmsfen_fin", "rmsfen_reste", "dL10_cm", "dL25_cm"]
-        np.savetxt(a.out + "_fin.csv", FN, delimiter=",", header=",".join(fncols), comments="")
-    if winprof_rows:
-        WP = np.array(winprof_rows, dtype=float)
-        wpcols = ["event", "frag", "l_cm", "q_fen_est", "sigma_prevu", "q_fen_vrai", "q_noeud_vrai", "fenetre_entiere",
-                  "zone_rallongee", "rallonge", "fin_non_contenue", "evt_rallonge"]
-        np.savetxt(a.out + "_win.csv", WP, delimiter=",", header=",".join(wpcols), comments="")
-
-    print("\n=== Geometrie : %d evenements (ecartes : %s) ===" % (len(G), skipped if skipped else "aucun"))
-    print("chi2/ndl (donnees, lam_geom = %g) : depart %.3f -> affine %.3f (mediane) ; iterations : mediane %d, max %d"
-          % (a.lam_geom, np.median(G[:, 2]), np.median(G[:, 3]), int(np.median(G[:, 1])), int(G[:, 1].max())))
-    print("                                      mediane     68 %      95 %")
-    for name, v0, v1, unit in (("angle 3D (2 fragments)", np.concatenate([G[:, 4], G[:, 5]]), np.concatenate([G[:, 6], G[:, 7]]), "deg"),
-                               ("x_v", G[:, 8], G[:, 10], "cm"), ("z_v", G[:, 9], G[:, 11], "cm")):
-        print("  %-22s depart   %9.3f %9.3f %9.3f  %s" % ((name,) + pct(v0) + (unit,)))
-        print("  %-22s affine   %9.3f %9.3f %9.3f  %s" % ((name,) + pct(v1) + (unit,)))
-
-    print("\n=== Profils (erreur rms / maximum du profil vrai ; |dQ| = erreur relative sur la charge totale) ===")
-    print("geometrie  lam        chi2/ndl   rms : med   68%    95%    >10%    |dQ| : med   95%")
-    for v, name in ((0, "depart"), (1, "affinee"), (2, "vraie")):
-        for lam in lams:
-            sel = (P[:, 1] == v) & (P[:, 2] == lam)
-            if not sel.any():
-                continue
-            r = P[sel]
-            rms = np.concatenate([r[:, 5], r[:, 7]])
-            dq = np.concatenate([r[:, 4], r[:, 6]])
-            m, p68, p95 = pct(rms)
-            q = pct(dq)
-            fr = float(np.mean(rms[np.isfinite(rms)] > 0.10))
-            print("%-9s  %-9g  %8.3f   %13.3f %6.3f %6.3f  %5.1f %%   %12.4f %6.4f"
-                  % (name, lam, np.median(r[:, 3]), m, p68, p95, 100.0 * fr, q[0], q[2]))
-
-    if flag_rows:
-        FL = np.array(flag_rows, dtype=float)
-        nfr = len(FL)
-        isr, notc, di, dfin = FL[:, 2] > 0, FL[:, 4] > 0, FL[:, 7], FL[:, 8]
-        DEFT = a.delta                                    # deficit significatif : au moins un noeud
-        print("\n=== Fin de profil : confinement et rallonges (geometrie affinee, lam = %g) ===" % lam_plot)
-        print("critere : moyenne des %d derniers noeuds > %.0f %% du max du fragment => fin non contenue ;" % (a.n_tail, 100.0 * a.f_tail))
-        print("rallonge par pas de %.2f cm jusqu'a %.2f cm (--ext %d). Drapeaux par fragment : %s_flags.csv ;"
-              % (a.ext_step, a.ext_max, a.ext, a.out))
-        print("par noeud : colonne zone_rallongee de %s_win.csv." % a.out)
-        print("fragments rallonges : %d / %d" % (int(isr.sum()), nfr))
-        for r in FL[isr]:
-            print("  rallonge : evt %d frag %d  +%.2f cm  (queue/max %.3f, deficit vs verite %+.2f -> %+.2f cm)"
-                  % (int(r[0]), int(r[1]), r[3], r[5], r[7], r[8]))
-        if notc.any():
-            print("ATTENTION : fin de profil NON CONTENUE (apres rallonge) pour %d fragment(s) : le range n'est pas mesurable :" % int(notc.sum()))
-            for r in FL[notc]:
-                print("  ATTENTION evt %d frag %d : queue/max = %.3f (sigma %.3f), rallonge %.2f cm"
-                      % (int(r[0]), int(r[1]), r[5], r[6], r[3]))
-        else:
-            print("fin non contenue apres rallonge : aucun fragment")
-        print("validation par la verite (deficit initial = L_vrai(dE > 0) - fin de grille de depart ; significatif si > %.2f cm) :" % DEFT)
-        print("  rallonge et deficit initial significatif (detection juste)     : %d" % int((isr & (di > DEFT)).sum()))
-        print("  rallonge sans deficit initial significatif (fausse alerte)     : %d" % int((isr & (di <= DEFT)).sum()))
-        print("  pas de rallonge malgre un deficit initial significatif (rate)  : %d" % int((~isr & (di > DEFT)).sum()))
-        print("  deficit apres rallonge : max %+.3f cm ; fragments encore en deficit significatif : %d"
-              % (float(dfin.max()), int((dfin > DEFT).sum())))
-
-    print("\n=== Diagnostic biais de lissage / variance (rms / max du profil vrai, medianes) ===")
-    print("R = (G0+P)^-1 G0 (estimateur lineaire) ; biais de lissage : R.verite - verite ; stat (mesure) :")
-    print("ajuste - R.verite (contient l'effet de c >= 0) ; stat (prevu) : sqrt(diag((G0+P)^-1 G0 (G0+P)^-1)).")
-    print("geometrie  lam        rms total   biais lissage   stat (mesure)   stat (prevu)")
-    for v, name in ((1, "affinee"), (2, "vraie")):
-        for lam in lams:
-            sel = (DG[:, 1] == v) & (DG[:, 2] == lam)
-            if not sel.any():
-                continue
-            r = DG[sel]
-            print("%-9s  %-9g  %9.4f   %13.4f   %13.4f   %12.4f"
-                  % (name, lam, np.median(r[:, 4]), np.median(r[:, 5]), np.median(r[:, 6]), np.median(r[:, 7])))
-
-    if fin_rows:
-        FN = np.array(fin_rows, dtype=float)
-        print("\n=== Diagnostic local de fin de profil (medianes, rms / max du profil vrai) ===")
-        print("zone de fin : noeuds a l >= L_vrai - %.2f cm jusqu'a la fin de la grille (L_vrai = fin des dE > 0) ;" % a.end_zone)
-        print("reste : tous les autres noeuds. biais = R.verite - verite ; stat = ajuste - R.verite ; fen = profil fenetre.")
-        print("dL10, dL25 = position de fin ajustee - vraie, a 10 % et 25 % du max (cm) ; |dL| : mediane, 68 %, 95 %.")
-        print("geometrie  lam        zone    rms     biais   stat    rms fen    |dL10| : med   68%    95%   signe med   |dL25| : med")
-        for v, name in ((1, "affinee"), (2, "vraie")):
-            for lam in lams:
-                sel = (FN[:, 1] == v) & (FN[:, 2] == lam)
-                if not sel.any():
-                    continue
-                r = FN[sel]
-                m10, p10, q10 = pct(r[:, 13])
-                sg10 = float(np.nanmedian(r[:, 13]))
-                m25 = pct(r[:, 14])[0]
-                print("%-9s  %-9g  fin    %7.4f %7.4f %7.4f %7.4f      %13.3f %6.3f %6.3f   %+8.3f   %13.3f"
-                      % (name, lam, np.nanmedian(r[:, 5]), np.nanmedian(r[:, 6]), np.nanmedian(r[:, 7]),
-                         np.nanmedian(r[:, 11]), m10, p10, q10, sg10, m25))
-                print("%-9s  %-9g  reste  %7.4f %7.4f %7.4f %7.4f"
-                      % (name, lam, np.nanmedian(r[:, 8]), np.nanmedian(r[:, 9]), np.nanmedian(r[:, 10]),
-                         np.nanmedian(r[:, 12])))
-        nn = int(np.sum(~np.isfinite(FN[(FN[:, 1] == 1) & (FN[:, 2] == lams[0])][:, 13])))
-        if nn:
-            print("(%d fragment(s) sans position de fin a 10 %% mesurable : fin non contenue dans la grille)" % nn)
-
-    if win_rows:
-        WS = np.array(win_rows, dtype=float)
-        print("\n=== Profils fenetres : moyenne glissante w = %.2f cm, sortie au pas delta = %.2f cm ===" % (a.win, a.delta))
-        print("rms de (estime - vrai fenetre) / max du vrai fenetre, noeuds a fenetre entiere ; vrai fenetre =")
-        print("fenetre appliquee aux voxels de /H/dE,/L/dE ; bruit prevu = sqrt(diag(S Cov S^T)) (sans c >= 0).")
-        print("geometrie  lam        rms : med    68%     95%     bruit prevu (med)")
-        for v, name in ((1, "affinee"), (2, "vraie")):
-            for lam in lams:
-                sel = (WS[:, 1] == v) & (WS[:, 2] == lam)
-                if not sel.any():
-                    continue
-                r = WS[sel]
-                m, p68, p95 = pct(r[:, 4])
-                print("%-9s  %-9g  %9.4f %7.4f %7.4f   %13.4f" % (name, lam, m, p68, p95, np.median(r[:, 5])))
-        sel = (WS[:, 1] == 1) & (WS[:, 2] == lams[0])
-        if sel.any():
-            m, p68, p95 = pct(WS[sel][:, 6])
-            print("structure vraie entre les noeuds et la fenetre, rms(t_noeuds - t_fenetre)/max :")
-            print("  mediane %.4f  68%% %.4f  95%% %.4f  (fluctuations de dE seul : straggling simule, sans Fano ni bruit)"
-                  % (m, p68, p95))
-
-    if chg_rows:
-        C = np.array(chg_rows, dtype=float)
-        qp = [C[:, 0], C[:, 2], C[:, 0] + C[:, 2]]
-        qe = [C[:, 1], C[:, 3], C[:, 1] + C[:, 3]]
-        print("\n=== Charge : ajustement vs charge arrivee sur les pads (geometrie affinee, lam = %g) ===" % lam_plot)
-        print("Qpq (par fragment) = somme de /P/pq sur les pads ecrits du demi-plan du fragment.")
-        print("Reserves : pads sous le seuil absents de pq ; pres du vertex la diffusion melange les demi-plans")
-        print("(le total n'a pas ce probleme).")
-        print("(Qest-Qpq)/Qpq :          mediane     68 %      95 %")
-        for k, name in ((0, "fragment 0"), (1, "fragment 1"), (2, "total")):
-            d = qe[k] / qp[k] - 1.0
-            sm = float(np.median(d))
-            print("  %-22s %+9.4f %9.4f %9.4f" % ((name, sm) + pct(d)[1:]))
-    print("\nTableaux : %s_geom.csv, %s_prof.csv, %s_diag.csv, %s_flags.csv%s" %
-          (a.out, a.out, a.out, a.out, (", %s_wsum.csv, %s_win.csv" % (a.out, a.out)) if win_rows else ""))
-    if fin_rows:
-        print("diagnostic de fin : %s_fin.csv" % a.out)
-
-    if chg_rows:
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-        C = np.array(chg_rows, dtype=float)
-        pts = [(C[:, 0], C[:, 1], "C0", "o", "fragment 0"),
-               (C[:, 2], C[:, 3], "C1", "s", "fragment 1"),
-               (C[:, 0] + C[:, 2], C[:, 1] + C[:, 3], "k", "^", "total")]
-        fig, ax = plt.subplots(1, 2, figsize=(11, 4.2))
-        for qp_, qe_, col, mk, lab in pts:
-            ax[0].plot(qp_, qe_, mk, color=col, ms=4, mfc="none", label=lab)
-            ax[1].plot(qp_, 100.0 * (qe_ / qp_ - 1.0), mk, color=col, ms=4, mfc="none", label=lab)
-        lim = [0.0, 1.05 * max(float((C[:, 0] + C[:, 2]).max()), float((C[:, 1] + C[:, 3]).max()))]
-        ax[0].plot(lim, lim, "k--", lw=0.8)
-        ax[0].set_xlim(lim); ax[0].set_ylim(lim)
-        ax[0].set_xlabel("Qpq (e-) : somme de /P/pq du demi-plan"); ax[0].set_ylabel("Qest (e-) : integrale du profil ajuste")
-        ax[0].set_title("charge par fragment (geometrie affinee, lam=%g)" % lam_plot)
-        ax[1].axhline(0.0, color="k", lw=0.8, ls="--")
-        ax[1].set_xlabel("Qpq (e-)"); ax[1].set_ylabel("(Qest - Qpq) / Qpq (%)")
-        ax[1].set_title("ecart relatif")
-        ax[0].legend(fontsize=8); ax[1].legend(fontsize=8)
-        fig.tight_layout()
-        fig.savefig(a.out + "_charge.png", dpi=110)
-        plt.close(fig)
-        print("figure : %s_charge.png" % a.out)
-
-    if a.plot_n > 0 and plots:
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-        colors = {"est0": "C0", "ref": "C2", "true": "C3"}
-        labels = {"est0": "geometrie estimee (depart)", "ref": "geometrie affinee", "true": "geometrie vraie"}
-        events = sorted(set(k[0] for k in plots))[:a.plot_n]
-        for i in events:
-            fig, ax = plt.subplots(1, 2, figsize=(11, 4))
-            qbest = [None, None]
-            names = None
-            for mode in ("est0", "ref", "true"):
-                if (i, mode) not in plots:
-                    continue
-                cs, ss, qt, names = plots[(i, mode)]
-                for k in range(2):
-                    l = np.arange(len(cs[k])) * a.delta
-                    ax[k].fill_between(l, cs[k] - ss[k], cs[k] + ss[k], color=colors[mode], alpha=0.12)
-                    ax[k].plot(l, cs[k], "o-", color=colors[mode], ms=3, label=labels[mode])
-                    if qbest[k] is None or len(qt[k]) > len(qbest[k]):
-                        qbest[k] = qt[k]
-            for k in range(2):
-                ax[k].plot(np.arange(len(qbest[k])) * a.delta, qbest[k], "k.-", ms=3, label="verite (moyenne sur chapeaux)")
-                ax[k].set_xlabel("l (cm)"); ax[k].set_ylabel("e-/cm")
-                ax[k].set_title("fragment %d (%s), evt %d, lam=%g" % (k, names[k], i, lam_plot))
-            ax[0].legend(fontsize=7)
-            fig.tight_layout()
-            fig.savefig("%s_evt%d.png" % (a.out, i), dpi=110)
-            plt.close(fig)
-        print("figures : %s_evt*.png" % a.out)
-        # profils fenetres (geometrie affinee, lam = lam_plot)
-        wevents = sorted(set(k[0] for k in wplots))[:a.plot_n]
-        for i in wevents:
-            fig, ax = plt.subplots(1, 2, figsize=(11, 4))
-            for k in range(2):
-                if (i, k) not in wplots:
-                    continue
-                qw, sw, tw, tn, m0k, rallk, notck = wplots[(i, k)]
-                l = np.arange(len(qw)) * a.delta
-                if rallk:
-                    ax[k].axvline((m0k - 1) * a.delta, color="C1", ls="--", lw=1.0, label="fin de grille initiale")
-                ax[k].plot(l, tn, ".", color="0.6", ms=4, label="verite aux noeuds (non fenetree)")
-                ax[k].fill_between(l, qw - sw, qw + sw, color="C2", alpha=0.2)
-                ax[k].plot(l, qw, "o-", color="C2", ms=3, label="ajuste, fenetre %.1f mm" % (10 * a.win))
-                ax[k].plot(l, tw, "k.-", ms=3, label="verite, meme fenetre")
-                ax[k].set_xlabel("l (cm)"); ax[k].set_ylabel("e-/cm")
-                tit = "fragment %d, evt %d, lam=%g (geometrie affinee)" % (k, i, lam_plot)
-                if rallk:
-                    tit += "\nGRILLE RALLONGEE"
-                if notck:
-                    tit += "\nATTENTION : FIN NON CONTENUE"
-                ax[k].set_title(tit, color="C3" if (rallk or notck) else "k", fontsize=9)
-            ax[0].legend(fontsize=7)
-            fig.tight_layout()
-            fig.savefig("%s_wevt%d.png" % (a.out, i), dpi=110)
-            plt.close(fig)
-        if wevents:
-            print("figures : %s_wevt*.png (bande = bruit prevu)" % a.out)
 
 
 if __name__ == "__main__":

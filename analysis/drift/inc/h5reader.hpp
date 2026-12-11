@@ -5,6 +5,7 @@
 #include <vector>
 #include <stdexcept>
 #include <cstdint>
+#include <type_traits>
 
 // ---------------------------------------------------------------------------
 // H5Reader — lecture générique de fichiers HDF5 (scalaires 1D + VLEN)
@@ -39,6 +40,12 @@ public:
     // true si le dataset est VLEN
     bool is_vlen(const std::string& dataset_path) const;
 
+    // true si le lien (dataset ou groupe) existe
+    bool exists(const std::string& path) const;
+
+    // Dimensions du dataset (une valeur par dimension)
+    std::vector<hsize_t> shape(const std::string& dataset_path) const;
+
     // -----------------------------------------------------------------------
     // Lecture scalaire 1D  (int32, float32, float64 → cast vers T)
     // Lève std::runtime_error si le dataset est VLEN.
@@ -56,6 +63,15 @@ public:
     // Tout le dataset
     template<typename T>
     std::vector<T> read_all(const std::string& dataset_path) const;
+
+    // -----------------------------------------------------------------------
+    // Lecture d'un dataset de rang quelconque (1D, 2D ...), non VLEN
+    // Renvoie le contenu a plat, ligne par ligne : element (i, j) d'un
+    // dataset 2D a l'indice i * dims[1] + j. dims recoit la forme.
+    // -----------------------------------------------------------------------
+    template<typename T>
+    std::vector<T> read_array(const std::string& dataset_path,
+                              std::vector<hsize_t>& dims) const;
 
     // -----------------------------------------------------------------------
     // Lecture d'attributs HDF5 (scalaires sur groupes ou datasets)
@@ -131,11 +147,19 @@ std::vector<T> H5Reader::read_chunk(const std::string& path,
     H5Tclose(dtype);
 
     hid_t fspace = H5Dget_space(dset);
+    if (H5Sget_simple_extent_ndims(fspace) != 1) {
+        H5Sclose(fspace);
+        H5Dclose(dset);
+        throw std::runtime_error("H5Reader::read_chunk : dataset non 1D, utiliser read_array() : " + path);
+    }
     hsize_t total;
     H5Sget_simple_extent_dims(fspace, &total, nullptr);
 
-    if (start + n > total)
+    if (start + n > total) {
+        H5Sclose(fspace);
+        H5Dclose(dset);
         throw std::runtime_error("H5Reader::read_chunk : indices hors limites");
+    }
 
     hsize_t offset = start, count = n;
     H5Sselect_hyperslab(fspace, H5S_SELECT_SET, &offset, nullptr, &count, nullptr);
@@ -157,13 +181,49 @@ std::vector<T> H5Reader::read_chunk(const std::string& path,
 
 template<typename T>
 std::vector<T> H5Reader::read_all(const std::string& path) const {
-    hid_t dset   = open_dataset(path);
+    std::vector<hsize_t> dims = shape(path);
+    if (dims.size() != 1)
+        throw std::runtime_error("H5Reader::read_all : dataset non 1D, utiliser read_array() : " + path);
+    return read_chunk<T>(path, 0, dims[0]);
+}
+
+template<typename T>
+std::vector<T> H5Reader::read_array(const std::string& path,
+                                    std::vector<hsize_t>& dims) const {
+    hid_t dset = open_dataset(path);
+
+    hid_t dtype = H5Dget_type(dset);
+    if (H5Tget_class(dtype) == H5T_VLEN) {
+        H5Tclose(dtype);
+        H5Dclose(dset);
+        throw std::runtime_error("H5Reader::read_array : dataset VLEN, utiliser read_vlen() : " + path);
+    }
+    H5Tclose(dtype);
+
     hid_t fspace = H5Dget_space(dset);
-    hsize_t total;
-    H5Sget_simple_extent_dims(fspace, &total, nullptr);
+    int rank = H5Sget_simple_extent_ndims(fspace);
+    if (rank < 0) {
+        H5Sclose(fspace);
+        H5Dclose(dset);
+        throw std::runtime_error("H5Reader::read_array : rang illisible : " + path);
+    }
+    dims.assign(rank, 0);
+    hsize_t total = 1;
+    if (rank > 0) {
+        H5Sget_simple_extent_dims(fspace, dims.data(), nullptr);
+        for (int k = 0; k < rank; ++k) total *= dims[k];
+    }
     H5Sclose(fspace);
+
+    std::vector<T> buf(total);
+    herr_t status = 0;
+    if (total > 0)
+        status = H5Dread(dset, native_type<T>(), H5S_ALL, H5S_ALL, H5P_DEFAULT, buf.data());
     H5Dclose(dset);
-    return read_chunk<T>(path, 0, total);
+
+    if (status < 0)
+        throw std::runtime_error("H5Reader::read_array : H5Dread échoué sur " + path);
+    return buf;
 }
 
 template<typename T>

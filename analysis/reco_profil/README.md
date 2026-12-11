@@ -60,6 +60,11 @@ Sur Mac, il faut un environnement Conda contenant libomp (ou `brew install libom
         --exe_args n_threads=1 --lam 1e-5 --chunk 10 --tmpdir /tmp/mon_run --out mon_run
 
 Sorties : `mon_run_prod.h5` (format : `reco/prod_io.py`) et `mon_run_skipped.csv` (évènements écartés et raison).
+
+Profils tronqués en fin (version `prod_refine 3`) : le profil sauvé s'arrête au dernier nœud positif (coupe au premier
+nœud <= 0 après le maximum). Les nœuds coupés n'ont pas de charge (zéros exacts de l'ajustement c >= 0) ; `n_nodes` = nœuds
+sauvés, `n_grid` = nœuds de la grille ajustée, `n_cut`, `n_pos_cut`, `end_pos10`, `end_pos25` : voir `reco/prod_io.py`.
+Contrôle : `python3 tests/check_troncature.py mon_run_prod.h5`.
 Options : `python3 reco/prod_refine.py --help`.
 
 ## Labels de simulation (Z, A, KE)
@@ -101,5 +106,6 @@ Détails d'exploitation, environnement et performances : `docs/T2F_fast_basis_re
     python3 tests/test_jac_fast.py 6
     python3 tests/cmp_h5.py ref_prod.h5 nouveau_prod.h5      # deux sorties de production : discrets identiques, continus <= 1e-4
     python3 tests/check_labels.py ref_prod.h5 nouveau_prod.h5 sortie_drift.h5   # labels (voir « Labels de simulation »)
+    python3 tests/check_troncature.py nouveau_prod.h5                                # troncature de fin
 
 `profile_basis` est l'exécutable de `drift` compilé avec `-DT2F_PROF=ON`.

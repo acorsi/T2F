@@ -76,12 +76,25 @@ std::vector<std::string> H5Reader::ls(const std::string& group_path) const {
 }
 
 hsize_t H5Reader::size(const std::string& path) const {
+    std::vector<hsize_t> dims = shape(path);
+    return dims.empty() ? 0 : dims[0];   // premiere dimension (0 pour un scalaire)
+}
+
+bool H5Reader::exists(const std::string& path) const {
+    return H5Lexists(m_file_id, path.c_str(), H5P_DEFAULT) > 0;
+}
+
+std::vector<hsize_t> H5Reader::shape(const std::string& path) const {
     hid_t dset   = open_dataset(path);
     hid_t fspace = H5Dget_space(dset);
-    hsize_t dims;
-    H5Sget_simple_extent_dims(fspace, &dims, nullptr);
+    int rank     = H5Sget_simple_extent_ndims(fspace);
+    std::vector<hsize_t> dims(rank > 0 ? rank : 0, 0);
+    if (rank > 0)
+        H5Sget_simple_extent_dims(fspace, dims.data(), nullptr);
     H5Sclose(fspace);
     H5Dclose(dset);
+    if (rank < 0)
+        throw std::runtime_error("H5Reader::shape : rang illisible : " + path);
     return dims;
 }
 
@@ -195,6 +208,7 @@ std::string H5Reader::read_attribute_string(const std::string& obj_path,
     hid_t mem_type = H5Tcopy(H5T_C_S1);
     H5Tset_size(mem_type, H5T_VARIABLE);
     H5Tset_strpad(mem_type, H5T_STR_NULLTERM);
+    H5Tset_cset(mem_type, H5Tget_cset(dtype));   // ASCII ou UTF-8, comme dans le fichier
 
     char* buf = nullptr;
     herr_t status = H5Aread(attr, mem_type, &buf);
