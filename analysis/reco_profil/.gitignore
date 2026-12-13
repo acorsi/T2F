@@ -10,3 +10,6 @@ __pycache__/
 *.log
 tests/tmp/
 runs/
+*_skipped.csv
+reco/es*_end.csv
+drift_from_h5.cfg
