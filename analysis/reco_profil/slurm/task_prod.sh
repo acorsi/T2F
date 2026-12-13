@@ -31,7 +31,7 @@ trap 'rm -rf $TMPD' EXIT
 echo "[task $K] noeud $(hostname), evenements $START a $((START + SLICE - 1)), debut $(date)"
 cd $FB/reco
 python3 prod_refine.py $H5 --start $START --n $SLICE --out $RES --tmpdir $TMPD \
-    --exe ../build/profile_basis_fast --cfg $CFG --exe_args n_threads=1 --lam 1e-5 --chunk 10 ${PRARGS:-}
+    --exe ../build/profile_basis_end --cfg $CFG --exe_args n_threads=1 --lam 1e-5 --chunk 10 ${PRARGS:-}
 RC=$?
 echo "[task $K] fin $(date), code $RC"
 exit $RC

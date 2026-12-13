@@ -12,11 +12,18 @@ avec lissage relache en fin de trace), mais :
   - troncature de fin : le profil sauve s'arrete au dernier noeud positif (coupe au premier noeud <= 0 apres le
     maximum) ; n_nodes = noeuds sauves ; n_grid, n_cut, n_pos_cut, end_pos10, end_pos25 en plus (voir prod_io.py) ;
   - le profil final est celui de la derniere evaluation de la phase de rallonge (meme geometrie, meme longueurs, meme lissage,
-    meme penalite : le resultat serait identique s'il etait recalcule) : pas de calcul supplementaire.
+    meme penalite : le resultat serait identique s'il etait recalcule) : pas de calcul supplementaire ;
+  - fin en marche (--end_fit 1, serveur profile_basis_end ; version de sortie "prod_refine 4") : la phase de rallonge est
+    remplacee par end_fit.end_chunk (fin de la charge R ajustee par fragment, decroissance imposee sur --end_mono cm avant R,
+    balayage de R, seuls les chapeaux de fin recalcules) ; R, R_sig et n_iter_R sont ajoutes a la sortie ; end_pos10/25 sont
+    mesures sur le profil coupe en R. --vtx_bc 1 : bord reflechi au vertex (profil final). Sans ces options : comportement
+    d'origine (mais le format de sortie a les champs R, R_sig = NaN, n_iter_R = 0).
+    PAR DEFAUT : --end_fit 1 --vtx_bc 1 (serveur profile_basis_end obligatoire) ; version d'origine : --end_fit 0 --vtx_bc 0
+    Valeurs par defaut definies dans les options communes (refine_geom.add_common_args).
 Convention de fragment : 0 = demi-plan y > y_plane, 1 = demi-plan y < y_plane (aucune identite H/L).
 
 Usage :
-    python3 prod_refine.py sortie.h5 --exe ../build/profile_basis_fast --cfg ../drift.cfg [--start 0] [--n 1000000]
+    python3 prod_refine.py sortie.h5 --exe ../build/profile_basis_end --cfg ../drift.cfg [--start 0] [--n 1000000]
             [--lam 1e-5] [--chunk 10] [--out prod] [options de refine_geom.py : --delta, --lam_geom, --lam_end_fac, ...]
 Sorties : <out>_prod.h5 (contenu : voir prod_io.py) et <out>_skipped.csv (evenement, raison de l'ecart).
 Necessite le serveur profile_basis_fast. Fichiers dans le meme dossier : fit_profile.py, refine_geom.py, view_fit.py,
@@ -48,6 +55,7 @@ from reco_dir import pad_waveforms
 from rings import zero_window
 from t2f_io import pad_xy, read_vertex
 import prod_io
+import end_fit
 
 
 def read_event(f, i, geom):
@@ -215,6 +223,7 @@ class Collector:
 
     def add(self, S, a, event_id, env, delta):
         r, c, sg, mh, ml = S["fin"]
+        Rs = S.get("R") if a.end_fit else None
         geo = rg.geo_from_params(S["p"], a.y_plane)
         lab = truth_labels(env, a, S["event"], geo["u"])
         self.n_tie += lab[4]
@@ -225,11 +234,17 @@ class Collector:
         for sl in (slice(0, mh), slice(mh, mh + ml)):
             ck, sk = c[sl], sg[sl]
             nk, nc, npc = rg.end_cut(ck)
-            # positions de fin : sur les noeuds gardes + le premier noeud coupe (qui vaut 0), sans les artefacts
-            # qui suivent ; sans ce noeud, une chute directe vers 0 depuis plus de 10 % ne serait pas mesurable
-            cend = ck[:nk + 1] if nc > 0 else ck
-            e10.append(rg.end_pos(cend, delta, 0.10) if len(cend) else np.nan)
-            e25.append(rg.end_pos(cend, delta, 0.25) if len(cend) else np.nan)
+            if Rs is not None:
+                # fin en marche : positions de fin sur le profil coupe en R
+                kf = 0 if sl.start == 0 else 1
+                e10.append(end_fit.end_pos_step(ck, delta, float(Rs[kf]), 0.10))
+                e25.append(end_fit.end_pos_step(ck, delta, float(Rs[kf]), 0.25))
+            else:
+                # positions de fin : sur les noeuds gardes + le premier noeud coupe (qui vaut 0), sans les artefacts
+                # qui suivent ; sans ce noeud, une chute directe vers 0 depuis plus de 10 % ne serait pas mesurable
+                cend = ck[:nk + 1] if nc > 0 else ck
+                e10.append(rg.end_pos(cend, delta, 0.10) if len(cend) else np.nan)
+                e25.append(rg.end_pos(cend, delta, 0.25) if len(cend) else np.nan)
             keep.append(nk)
             ncut.append(nc)
             npos.append(npc)
@@ -239,7 +254,9 @@ class Collector:
                           float(r[:S["nr"]] @ r[:S["nr"]]) / S["nr"], S["nit"], list(S["Lb"]), list(S["dL"]),
                           [1 if b else 0 for b in S["notc"]], list(S["tailr"]), list(S["tails"]), keep,
                           e10, e25, ncut, (mh, ml), npos)
-                         + lab[:4])
+                         + lab[:4]
+                         + ((list(S["R"]), list(S["R_sig"]), int(S["nit_R"])) if Rs is not None
+                            else ([np.nan, np.nan], [np.nan, np.nan], 0)))
         self.val.append(np.concatenate(vals))
         self.sig.append(np.concatenate(sigs))
 
@@ -272,6 +289,9 @@ def main():
     a = p.parse_args()
     if a.pass2:
         sys.exit("[prod_refine] --pass2 n'existe que dans refine_geom.py (diagnostic) : non disponible en production")
+    if a.end_fit and "profile_basis_end" not in os.path.basename(a.exe):
+        sys.exit("[prod_refine] fin en marche (defaut) : il faut --exe .../profile_basis_end ; "
+                 "version d'origine : --end_fit 0 --vtx_bc 0")
     free = rg.parse_free(a)
     t_start = time.time()
 
@@ -285,7 +305,9 @@ def main():
     attrs = {"delta": a.delta, "lam": a.lam, "lam_geom": a.lam_geom, "lam_end_fac": a.lam_end_fac,
              "lam_end_zone": a.lam_end_zone, "y_plane": a.y_plane, "ext_step": a.ext_step, "ext_max": a.ext_max,
              "convention": "fragment 0 : demi-plan y > y_plane ; fragment 1 : demi-plan y < y_plane ; aucune identite H/L",
-             "source": a.h5file, "start": a.start, "version": "prod_refine 3",
+             "source": a.h5file, "start": a.start, "version": "prod_refine 4",
+             "end_fit": a.end_fit, "vtx_bc": a.vtx_bc, "end_mono": a.end_mono, "end_scan": a.end_scan,
+             "end_lam_fac": a.end_lam_fac, "end_scan_step": a.end_scan_step, "end_gram": a.end_gram,
              "truncation": "profil sauve jusqu'au dernier noeud positif : coupe au premier noeud <= 0 apres le maximum ; "
                            "n_nodes = noeuds sauves, n_grid = noeuds de la grille ajustee, n_cut = n_grid - n_nodes",
              "labels": "frag_Z, frag_A, frag_KE_true : verite de simulation ajoutee apres la reconstruction (H et L affectes aux fragments 0/1 par recouvrement entre pads touches par la trace vraie et pads de chaque demi-plan) ; -1 si absente"}
@@ -313,7 +335,11 @@ def main():
             if server is None:
                 server = rg.Server(a.exe, a.cfg, a.exe_args.split())
                 ctx = rg.Ctx(a, server, env.wh, env.step, a.delta, a.y_plane, xprefix)
+            fit_profile.VTX_BC = 0
+            vtx_user = a.vtx_bc
+            a.vtx_bc = 0
             rg.refine_chunk(ctx, chunk, a.lam_geom, free, a.max_iter, a.tol)
+            a.vtx_bc = vtx_user
             for S in chunk:
                 S["Lr"] = None
                 if a.lrecalc:
@@ -323,9 +349,18 @@ def main():
                                          a.axis_dist * env.pitch, a.lmargin) for k in range(2)]
                     if Lk[0] is not None and Lk[1] is not None:
                         S["Lr"] = Lk
-            extend_chunk_prod(ctx, chunk, a.lam, a)
+            if a.end_fit:
+                end_fit.end_chunk(ctx, chunk, a.lam, a)          # --vtx_bc lu dans ctx.a par end_fit
+            else:
+                fit_profile.VTX_BC = a.vtx_bc
+                try:
+                    extend_chunk_prod(ctx, chunk, a.lam, a)
+                finally:
+                    fit_profile.VTX_BC = 0
             for S in chunk:
                 coll.add(S, a, int(f["/event_id"][S["event"]]), env, a.delta)
+                for key in ("AwHead", "m0", "_gram"):
+                    S.pop(key, None)
             if (c0 - a.start) % (10 * a.chunk) == 0:
                 print("[prod_refine] evenements %d-%d traites (%d ecartes), %.0f s"
                       % (a.start, min(c0 + a.chunk, i1) - 1, len(skipped), time.time() - t_start), flush=True)
@@ -356,6 +391,12 @@ def main():
               "fin non contenue apres rallonge : %d"
               % (np.median(d["chi2_geom"]), int(np.median(d["n_iter"])), int((d["dL"] > 0).sum()), d["dL"].size,
                  int(d["not_contained"].sum())))
+        if a.end_fit:
+            print("[prod_refine] fin en marche : sigma_R mediane %.3f cm, > 0.15 cm : %d / %d fragments ; R a sa borne : %d ; "
+                  "iterations de R : mediane %d" % (float(np.nanmedian(d["R_sig"])), int((d["R_sig"] > 0.15).sum()),
+                                                     d["R_sig"].size, int(d["not_contained"].sum()),
+                                                     int(np.median(d["n_iter_R"]))))
+            print(end_fit.times_line())
         print("[prod_refine] troncature de fin : noeuds coupes par fragment : moyenne %.2f, max %d ; "
               "fragments avec des noeuds > 0 coupes (artefacts) : %d / %d ; end_pos10 non mesurable : %d"
               % (float(d["n_cut"].mean()), int(d["n_cut"].max()), int((d["n_pos_cut"] > 0).sum()), d["n_cut"].size,

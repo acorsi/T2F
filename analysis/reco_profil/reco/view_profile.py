@@ -31,9 +31,15 @@ retombe pas a zero meme apres la rallonge maximale : le range n'est pas mesurabl
 fin vraie de la trace : au-dela de la grille, elle est en gris clair.
 
 Options de l'ajustement : les memes que refine_geom.py (voir --help). --lam : lissage du profil affiche.
+Fin en marche (--end_fit 1, avec --exe profile_basis_end, voir end_fit.py) : la charge s'arrete en R (ajuste, un par
+fragment) ; trait rouge tirete en R, R +- sigma et R - L_vrai dans le titre ; en unites h5 le pas qui contient R est
+integre seulement jusqu'a R. Dans les deux modes : e10 (derniere descente sous 10 % du maximum du profil ajuste,
+marche comprise) ; en fin en marche, fin combinee = moyenne de R et e10 ponderee (end_fit.end_combined).
+--vtx_bc 1 : bord reflechi au vertex (pente nulle en l = 0) pour la fin et le profil final.
 
 Usage :
-  python3 view_profile.py sortie.h5 --exe ../build/profile_basis --cfg ../drift.cfg [--event N] [--lam 1e-5]
+  python3 view_profile.py sortie.h5 --exe ../build/profile_basis_end --cfg ../drift.cfg [--event N] [--lam 1e-5]
+  Par defaut : fin en marche et bord au vertex (--end_fit 1 --vtx_bc 1) ; version d'origine : --end_fit 0 --vtx_bc 0.
 """
 
 import argparse
@@ -54,6 +60,8 @@ from view_pads import ViewerType2, N_AUTO, COULEURS
 from refine_geom import (add_common_args, parse_free, Env, build_state, Server, Ctx, evaluate, refine_chunk,
                          extend_chunk, window_matrix, window_truth, geo_from_params, angle_deg)
 from fit_profile import truth_nodes, half_length
+import fit_profile
+import end_fit
 sys.argv = _argv
 
 
@@ -109,6 +117,16 @@ class ProfileViewer(ViewerType2):
                   "rallonge %.1f / %.1f cm%s" % (
                       i, out["chi2d0"], out["chi2d1"], out["ang"][0], out["ang"][1], out["dL"][0], out["dL"][1],
                       " | ATTENTION fin non contenue" if any(out["notc"]) else ""))
+            fr = out["frag"]
+            print("[view_profile]   e10 = %.3f / %.3f cm ; e10 - L_vrai = %+.3f / %+.3f cm ; fin combinee - L_vrai = %+.3f / %+.3f cm"
+                  % (fr[0]["e10"], fr[1]["e10"], fr[0]["e10"] - fr[0]["Ltrue"], fr[1]["e10"] - fr[1]["Ltrue"],
+                     fr[0]["fin"] - fr[0]["Ltrue"], fr[1]["fin"] - fr[1]["Ltrue"]))
+            if out.get("R") is not None:
+                fr = out["frag"]
+                print("[view_profile]   fin en marche : R = %.3f +- %.3f / %.3f +- %.3f cm (depart %.3f / %.3f, "
+                      "%d iterations) ; R - L_vrai = %+.3f / %+.3f cm ; chi2/ndl final %.3f"
+                      % (out["R"][0], out["R_sig"][0], out["R"][1], out["R_sig"][1], out["R0"][0], out["R0"][1],
+                         out["nit_R"], fr[0]["R"] - fr[0]["Ltrue"], fr[1]["R"] - fr[1]["Ltrue"], out["chi2d_fin"]))
         return out
 
     def _fit_event(self, i):
@@ -117,6 +135,7 @@ class ProfileViewer(ViewerType2):
         if S is None:
             return {"error": why}
         chunk = [S]
+        fit_profile.VTX_BC = 0                     # geometrie : comportement d'origine
         refine_chunk(ctx, chunk, a.lam_geom, self.free, a.max_iter, a.tol)
         S["Lr"], S["Lt"] = None, None
         if a.lrecalc:
@@ -126,11 +145,20 @@ class ProfileViewer(ViewerType2):
                   for k in range(2)]
             if Lk[0] is not None and Lk[1] is not None:
                 S["Lr"] = Lk
-        extend_chunk(ctx, chunk, self.lam, a)
-        ext_evt = any(d > 0.0 for d in S["dL"])
-        a2 = S["alpha2_f"] if ext_evt else None
-        Lfin = [S["Lb"][k] + S["dL"][k] for k in range(2)]
-        r, cc, sg, al, mh, ml, G0m, Gm = evaluate(ctx, [(S, S["p"], a2, Lfin)], self.lam, want_G=True)[0]
+        fit_profile.VTX_BC = a.vtx_bc              # bord au vertex (--vtx_bc) : rallonge / fin et profil final
+        try:
+            if a.end_fit:
+                end_fit.end_chunk(ctx, chunk, self.lam, a)
+                r, cc, sg, al, mh, ml, _awb, G0m, Gm = end_fit.final_eval(ctx, S, self.lam, want_G=True)
+                Lfin = [float(S["R"][k]) for k in range(2)]
+            else:
+                extend_chunk(ctx, chunk, self.lam, a)
+                ext_evt = any(d > 0.0 for d in S["dL"])
+                a2 = S["alpha2_f"] if ext_evt else None
+                Lfin = [S["Lb"][k] + S["dL"][k] for k in range(2)]
+                r, cc, sg, al, mh, ml, G0m, Gm = evaluate(ctx, [(S, S["p"], a2, Lfin)], self.lam, want_G=True)[0]
+        finally:
+            fit_profile.VTX_BC = 0
         B = np.linalg.solve(Gm, G0m)
         Cov = np.linalg.solve(Gm, B.T)
         f = env.f
@@ -156,13 +184,30 @@ class ProfileViewer(ViewerType2):
             else:
                 qw = sw = tw = None
             fr = {"M": M, "Mt": Mt, "c": ck, "sc": sck, "t": t_nodes, "qw": qw, "sw": sw, "tw": tw,
-                  "name": gt["truth"][k], "L": Lfin[k]}
+                  "name": gt["truth"][k], "L": Lfin[k], "Ltrue": Ltrue,
+                  "R": float(S["R"][k]) if a.end_fit else None}
+            # fin equivalente (conservation de la charge sur les pas entames, sans seuil) : ajuste et verite, meme calcul
+            # e10 : derniere descente sous 10 % du maximum, sur le profil ajuste (coupe en R en fin en marche) ;
+            # fin combinee (fin en marche) : moyenne de R et e10 ponderee par leurs ecarts-types
+            fr["e10"] = end_fit.end_pos_step(ck, a.delta, fr["R"])
+            fr["fin"], fr["fin_sig"] = (end_fit.end_combined(fr["R"], float(S["R_sig"][k]), fr["e10"]) if a.end_fit
+                                        else (fr["e10"], np.nan))
+            if a.end_fit and M >= 2:
+                # fin en marche : q(l) lineaire entre les noeuds M-2 et M-1, coupe en R (fraction tR de l'intervalle)
+                tR = min(max((fr["R"] - (M - 2) * a.delta) / a.delta, 0.0), 1.0)
+                fr["tR"] = tR
+                fr["qR"] = float(ck[M - 2] + (ck[M - 1] - ck[M - 2]) * tR)
             if a.units == "h5":
                 # energie par intervalle [j delta, (j+1) delta] : W delta (c_j + c_j+1) / 2 (q lineaire entre noeuds)
                 T = np.zeros((M - 1, M))
                 jj = np.arange(M - 1)
                 T[jj, jj] = 0.5 * env.W * a.delta
                 T[jj, jj + 1] = 0.5 * env.W * a.delta
+                if a.end_fit and M >= 2:
+                    # dernier intervalle integre seulement jusqu'a R
+                    tR = fr["tR"]
+                    T[M - 2, M - 2] = env.W * a.delta * (tR - 0.5 * tR * tR)
+                    T[M - 2, M - 1] = env.W * a.delta * 0.5 * tR * tR
                 covk = Cov[sl, sl]
                 nbt = Mt - 1
                 tb = np.zeros(nbt * self.nint)
@@ -182,6 +227,8 @@ class ProfileViewer(ViewerType2):
         gtr = S["geot"]
         return {"S": S, "geo": geo, "frag": frag, "dL": S["dL"], "notc": S["notc"], "M0": S["M0"],
                 "chi2d0": S["chi2d0"], "chi2d1": S["chi2d1"],
+                "R": S["R"] if a.end_fit else None, "R_sig": S.get("R_sig"), "R0": S.get("R0"),
+                "nit_R": S.get("nit_R", 0), "chi2d_fin": float(r[:S["nr"]] @ r[:S["nr"]]) / S["nr"],
                 "ang": [angle_deg(geo["u"][k], gtr["u"][k]) for k in range(2)],
                 "dx": geo["v"][0] - gtr["v"][0], "dz": geo["v"][2] - gtr["v"][2], "gtr": gtr}
 
@@ -273,7 +320,13 @@ class ProfileViewer(ViewerType2):
                         ax.plot(fr["xt"][nb - 1:], fr["bt"][nb - 1:], ".-", color="0.65", ms=4,
                                 label="verite au-dela de la grille")
                     ax.fill_between(fr["xb"], fr["bc"] - fr["bs"], fr["bc"] + fr["bs"], color="C2", alpha=0.2)
-                    ax.plot(fr["xb"], fr["bc"], "o-", color="C2", ms=3, label="ajuste (lam = %g)" % self.lam)
+                    if fr["R"] is not None:
+                        # fin en marche : le pas qui contient R est partiel, les suivants sont nuls
+                        xb_ = np.append(fr["xb"], fr["xb"][-1] + a.delta)
+                        bc_ = np.append(fr["bc"], 0.0)
+                    else:
+                        xb_, bc_ = fr["xb"], fr["bc"]
+                    ax.plot(xb_, bc_, "o-", color="C2", ms=3, label="ajuste (lam = %g)" % self.lam)
                     ax.plot(fr["xt"][:nb], fr["bt"][:nb], "k.-", ms=3, label="verite (somme des dE du .h5)")
                 ylab = "dE par pas de %.1f mm (MeV)" % (10.0 * a.delta)
             else:
@@ -289,19 +342,39 @@ class ProfileViewer(ViewerType2):
                     if Mt > M:
                         ax.plot(lt[M - 1:], fr["t"][M - 1:], ".-", color="0.65", ms=4,
                                 label="verite au-dela de la grille")
-                    ax.fill_between(ln, fr["c"] - fr["sc"], fr["c"] + fr["sc"], color="C2", alpha=0.2)
-                    ax.plot(ln, fr["c"], "o-", color="C2", ms=3, label="ajuste (lam = %g)" % self.lam)
+                    if fr["R"] is not None and M >= 2:
+                        # fin en marche : noeuds avant R, valeur en R-, puis 0 (le dernier noeud est au-dela de R)
+                        ax.fill_between(ln[:M - 1], (fr["c"] - fr["sc"])[:M - 1], (fr["c"] + fr["sc"])[:M - 1],
+                                        color="C2", alpha=0.2)
+                        ax.plot(np.append(ln[:M - 1], [fr["R"], fr["R"]]),
+                                np.append(fr["c"][:M - 1], [fr["qR"], 0.0]), "o-", color="C2", ms=3,
+                                markevery=list(range(M - 1)), label="ajuste (lam = %g)" % self.lam)
+                    else:
+                        ax.fill_between(ln, fr["c"] - fr["sc"], fr["c"] + fr["sc"], color="C2", alpha=0.2)
+                        ax.plot(ln, fr["c"], "o-", color="C2", ms=3, label="ajuste (lam = %g)" % self.lam)
                     ax.plot(lt[:M], fr["t"][:M], "k.-", ms=3, label="verite (noeuds)")
                 ylab = "e-/cm"
             tit = "%s [%s]  chi2/ndl %.2f  angle %.2f deg" % (names[k], fr["name"], res["chi2d1"], res["ang"][k])
             col = "k"
+            if fr["R"] is not None:
+                ax.axvline(fr["R"], color="C3", ls="--", lw=1.0, label="R ajuste")
+                tit += "\nR = %.3f +- %.3f cm  (R - L_vrai = %+.3f cm)" % (fr["R"], res["R_sig"][k], fr["R"] - fr["Ltrue"])
+            tit += "\ne10 = %.3f cm  (e10 - L_vrai = %+.3f cm)" % (fr["e10"], fr["e10"] - fr["Ltrue"])
+            if fr["R"] is not None:
+                tit += "   fin combinee = %.3f +- %.3f cm  (- L_vrai = %+.3f cm)" % (fr["fin"], fr["fin_sig"],
+                                                                                  fr["fin"] - fr["Ltrue"])
             if res["dL"][k] > 0.0:
-                ax.axvspan((res["M0"][k] - 1) * a.delta, (M - 1) * a.delta, color="C1", alpha=0.12,
-                           label="zone rallongee")
-                tit += "\nGRILLE RALLONGEE (+%.1f cm)" % res["dL"][k]
-                col = "C3"
+                if fr["R"] is None:
+                    ax.axvspan((res["M0"][k] - 1) * a.delta, (M - 1) * a.delta, color="C1", alpha=0.12,
+                               label="zone rallongee")
+                if fr["R"] is not None:
+                    # information seulement : R peut depasser la longueur estimee depuis les pads
+                    tit += "  (R au-dela de Lb : +%.2f cm)" % res["dL"][k]
+                else:
+                    tit += "\nGRILLE RALLONGEE (+%.1f cm)" % res["dL"][k]
+                    col = "C3"
             if res["notc"][k]:
-                tit += "\nATTENTION : FIN NON CONTENUE"
+                tit += "\nATTENTION : R A SA BORNE HAUTE" if fr["R"] is not None else "\nATTENTION : FIN NON CONTENUE"
                 col = "C3"
             ax.set_title(tit, color=col, fontsize=8.5)
             ax.set_xlabel("l (cm)")
@@ -344,6 +417,9 @@ def main():
     p.add_argument("--units", choices=["h5", "ecm"], default="h5",
                    help="h5 : dE par pas de delta, comme le .h5 (defaut) ; ecm : densite q(l) en e-/cm aux noeuds")
     a = p.parse_args()
+    if a.end_fit and "profile_basis_end" not in os.path.basename(a.exe):
+        sys.exit("[view_profile] fin en marche (defaut) : il faut --exe .../profile_basis_end ; "
+                 "version d'origine : --end_fit 0 --vtx_bc 0")
     ProfileViewer(a)
 
 

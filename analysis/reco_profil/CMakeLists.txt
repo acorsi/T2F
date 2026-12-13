@@ -67,3 +67,7 @@ target_link_libraries(reco_lib OpenMP::OpenMP_CXX)
 
 add_executable(profile_basis_fast src/profile_basis_fast.cpp)
 target_link_libraries(profile_basis_fast reco_lib)
+
+# version "fin en marche" (format de requete "#fast 2" : coupure de la charge en R) ; profile_basis_fast inchange
+add_executable(profile_basis_end src/profile_basis_end.cpp)
+target_link_libraries(profile_basis_end reco_lib)

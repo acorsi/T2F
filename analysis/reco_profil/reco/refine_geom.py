@@ -530,6 +530,35 @@ def add_common_args(p):
                    help="passe 2 : debut de la zone de lissage relache, avant l10 (cm), la zone va jusqu'a la fin de la "
                         "grille ; refine_geom.py accepte une liste")
     p.add_argument("--end_frac", type=float, default=0.10, help="passe 2 : seuil (fraction du max) qui definit l10")
+    # fin en marche (end_fit.py, serveur profile_basis_end) ; par defaut : comportement d'origine
+    p.add_argument("--end_fit", type=int, default=1,
+                   help="1 (defaut) = fin de profil en marche : la charge s'arrete en R (un R par fragment, ajuste, coupure "
+                        "continue au voxel pres) a la place de la rallonge ; lissage uniforme (--lam_end_fac ignore). "
+                        "Necessite --exe profile_basis_end. 0 = comportement d'origine (rallonge). "
+                        "refine_geom.py : 0 par defaut (non gere)")
+    p.add_argument("--end_fd", type=float, default=0.01, help="fin en marche : pas des differences finies sur R (cm)")
+    p.add_argument("--end_iter", type=int, default=8, help="fin en marche : iterations de Levenberg-Marquardt sur R")
+    p.add_argument("--end_maxstep", type=float, default=0.1, help="fin en marche : pas maximal de R par iteration (cm)")
+    p.add_argument("--end_scan_step", type=float, default=0.1,
+                   help="fin en marche : pas du balayage de R (cm), de R_depart - 0.5 a + 0.5 cm (defaut 0.1 ; 0.05 = "
+                        "version validee par end_stats, deux fois plus d'evaluations)")
+    p.add_argument("--end_gram", type=int, default=1,
+                   help="fin en marche : 1 (defaut) = G0 assemble par blocs (colonnes de tete calculees une fois, resultat "
+                        "identique aux arrondis pres) ; 0 = G0 recalcule en entier a chaque evaluation")
+    p.add_argument("--end_scan", type=int, default=1,
+                   help="fin en marche : 1 (defaut) = balayage de R avant Levenberg-Marquardt (R_depart -0.5 a +0.5 cm, "
+                        "pas 0.05 cm, un fragment a la fois) ; 0 = depart direct")
+    p.add_argument("--end_mono", type=float, default=1.0,
+                   help="fin en marche : profil decroissant impose sur cette longueur (cm) avant R (defaut 1.0) ; 0 = sans")
+    p.add_argument("--end_tail", type=int, default=1,
+                   help="fin en marche : 1 (defaut) = seuls les chapeaux de fin sont recalcules pendant l'ajustement de R "
+                        "(format #fast 3, resultat identique) ; 0 = tous les chapeaux a chaque evaluation")
+    p.add_argument("--end_lam_fac", type=float, default=1.0,
+                   help="fin en marche : facteur de la penalite de courbure dans la zone decroissante (--end_mono) ; "
+                        "1 = inchangee (defaut), 0 = seule la decroissance regularise la fin")
+    p.add_argument("--vtx_bc", type=int, default=1,
+                   help="1 (defaut) = bord reflechi au vertex (pente nulle en l = 0) pour la rallonge / la fin et le profil "
+                        "final ; 0 = comportement d'origine. refine_geom.py : 0 par defaut (non gere)")
 
 
 def parse_free(a):
@@ -650,6 +679,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("h5file")
     add_common_args(p)
+    p.set_defaults(end_fit=0, vtx_bc=0)          # refine_geom.py (diagnostic) ne gere pas la fin en marche
     p.add_argument("--start", type=int, default=0)
     p.add_argument("--n", type=int, default=50)
     p.add_argument("--chunk", type=int, default=25, help="evenements traites ensemble (memoire du fichier de reponse)")
@@ -658,6 +688,9 @@ def main():
     p.add_argument("--out", type=str, default="refine_geom")
     p.add_argument("--plot_n", type=int, default=6)
     a = p.parse_args()
+    if a.end_fit or a.vtx_bc:
+        sys.exit("[refine_geom] --end_fit / --vtx_bc : non disponibles dans refine_geom.py ; utiliser view_profile.py "
+                 "(evenement par evenement) ou end_stats.py (statistique, version actuelle contre fin en marche)")
     lams = [float(s) for s in a.lam.split(",") if s.strip()]
     lam_plot = a.lam_plot if a.lam_plot is not None else a.lam_geom
     free = parse_free(a)

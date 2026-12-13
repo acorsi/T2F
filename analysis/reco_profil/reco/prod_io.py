@@ -28,6 +28,9 @@ Contenu d'un fichier (n evenements ; fragment 0 = demi-plan y > y_plane, fragmen
   frag_KE_true (n,2)   energie cinetique vraie (MeV) des fragments 0 et 1 (NaN si pas de labels)
   label_cos (n,2)      cosinus entre la direction reconstruite et la direction vraie du fragment 0 et du fragment 1
                        (controle de l'attribution ; NaN si pas de labels)
+  R, R_sig (n,2)       fin en marche (--end_fit 1) : fin de la charge (cm, depuis le vertex, le long de la trace) et son
+                       ecart-type ; NaN en mode d'origine
+  n_iter_R (n)         iterations de l'ajustement de R (0 en mode d'origine)
   prof_off (n+1)       prof_val[prof_off[e] : prof_off[e+1]] = noeuds du fragment 0 puis du fragment 1 de l'evenement e
   prof_val, prof_sig   dE/dx aux noeuds (e-/cm, comme le serveur) et ecart-type (non contraint)
                        noeud m a l = m * delta depuis le vertex.
@@ -35,7 +38,13 @@ Troncature de fin (version "prod_refine 3") : le profil sauve s'arrete au dernie
 noeud <= 0 apres le maximum (c >= 0 : zeros exacts de NNLS) et tout ce qui suit. Les noeuds coupes n'ont aucune charge,
 sauf n_pos_cut (artefacts) : l'integrale du profil sauve est celle de la grille ajustee, moins ces artefacts.
 L_base, dL, not_contained, tail_ratio, tail_sigma decrivent la grille ajustee (avant troncature).
-Attributs : delta (cm), lam, lam_end_fac, lam_end_zone, y_plane, convention, version, truncation.
+Fin en marche (version "prod_refine 4", --end_fit 1) : le profil vaut l'interpolation lineaire des noeuds pour l < R et 0
+au-dela ; le dernier noeud sauve peut etre au-dela de R (il fixe seulement la pente entre le noeud precedent et R).
+end_pos10 / end_pos25 sont alors mesures sur ce profil coupe en R. dL = max(0, R - L_base) ; not_contained = R a atteint
+sa borne haute (L_base + ext_max) ; tail_ratio, tail_sigma = NaN (le test de queue n'a plus de sens).
+Les fichiers "prod_refine 3" n'ont pas R, R_sig, n_iter_R : ne pas les fusionner avec des fichiers "prod_refine 4".
+Attributs : delta (cm), lam, lam_end_fac, lam_end_zone, y_plane, convention, version, truncation, end_fit, vtx_bc,
+end_mono, end_scan, end_lam_fac.
 """
 import h5py
 import numpy as np
@@ -43,14 +52,14 @@ import numpy as np
 PER_EVENT = ["event_index", "event_id", "vertex", "u0", "u1", "params", "chi2_start", "chi2_geom", "chi2_prof",
              "n_iter", "L_base", "dL", "not_contained", "tail_ratio", "tail_sigma", "n_nodes",
              "end_pos10", "end_pos25", "n_cut", "n_grid", "n_pos_cut",
-             "frag_Z", "frag_A", "frag_KE_true", "label_cos"]
+             "frag_Z", "frag_A", "frag_KE_true", "label_cos", "R", "R_sig", "n_iter_R"]
 SHAPES = {"event_index": (), "event_id": (), "vertex": (3,), "u0": (3,), "u1": (3,), "params": (6,), "chi2_start": (),
           "chi2_geom": (), "chi2_prof": (), "n_iter": (), "L_base": (2,), "dL": (2,), "not_contained": (2,),
           "tail_ratio": (2,), "tail_sigma": (2,), "n_nodes": (2,),
           "end_pos10": (2,), "end_pos25": (2,), "n_cut": (2,), "n_grid": (2,), "n_pos_cut": (2,),
-          "frag_Z": (2,), "frag_A": (2,), "frag_KE_true": (2,), "label_cos": (2,)}
+          "frag_Z": (2,), "frag_A": (2,), "frag_KE_true": (2,), "label_cos": (2,), "R": (2,), "R_sig": (2,), "n_iter_R": ()}
 DTYPES = {"event_index": "i8", "event_id": "i8", "n_iter": "i4", "not_contained": "i1", "n_nodes": "i4",
-          "n_cut": "i4", "n_grid": "i4", "n_pos_cut": "i4", "frag_Z": "i4", "frag_A": "i4"}
+          "n_cut": "i4", "n_grid": "i4", "n_pos_cut": "i4", "frag_Z": "i4", "frag_A": "i4", "n_iter_R": "i4"}
 
 
 def empty_arrays():

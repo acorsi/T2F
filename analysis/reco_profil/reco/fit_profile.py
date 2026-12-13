@@ -179,22 +179,60 @@ def second_diff(M):
     return D
 
 
-def solve_profile_r(Aw, yw, Mh, Ml, delta, lam, alpha2=None, want_G=False, endw=None):
+VTX_BC = 0     # valeur par defaut de l'argument vtx de solve_profile_r (0 : comportement d'origine)
+
+
+def mono_matrix(Mh, Ml, mono):
+    """T (nb, nb) telle que c = T z, z >= 0 : noeuds libres (c >= 0) avant mono[k] ; a partir du noeud mono[k] du
+    fragment k, c_j = somme_{i >= j} z_i (decroissant jusqu'au dernier noeud du fragment, et >= 0)."""
+    nb = Mh + Ml
+    T = np.eye(nb)
+    for kf, (M0, M) in enumerate(((0, Mh), (Mh, Ml))):
+        j0 = mono[kf]
+        if j0 is None or j0 >= M:
+            continue
+        j0 = max(int(j0), 0)
+        for j in range(j0, M):
+            T[M0 + j, M0 + j:M0 + M] = 1.0
+    return T
+
+
+def solve_profile_r(Aw, yw, Mh, Ml, delta, lam, alpha2=None, want_G=False, endw=None, vtx=None, mono=None,
+                    gram=None):
     """min ||Aw^T c - yw||^2 + penalite, c >= 0. Aw : (nb, nr).
     Renvoie c, sigma (non contraint), residu complet r = [Aw^T c - yw ; racine(penalite) D c], alpha2 utilise.
     alpha2 : si None, calcule (mediane des ||colonne||^2 / delta^2) ; le fixer rend deux evaluations comparables.
     want_G : renvoie en plus G0 = Aw Aw^T et G = G0 + penalite (pour la matrice de resolution).
     endw : None, ou (fac, js_h, js_l) : le poids de la penalite est multiplie par fac pour les differences
     secondes dont le noeud central est d'indice >= js (js_h pour le fragment 0, js_l pour le fragment 1) ;
-    fac < 1 relache le lissage en fin de trace."""
-    nb, nr = Aw.shape
-    G0 = Aw @ Aw.T
-    rhs = Aw @ yw
+    fac < 1 relache le lissage en fin de trace.
+    vtx : condition de bord au vertex (None : valeur du module VTX_BC, 0 par defaut). vtx = 1 : bord reflechi,
+    noeud fantome c[-1] = c[1] ; la difference seconde au noeud 0 vaut alors 2 (c[1] - c[0]) : une ligne de plus
+    par fragment (M >= 2), de meme poids que les autres, placee APRES les lignes de courbure des deux fragments
+    (pente nulle au vertex). vtx = 0 : aucune ligne ajoutee, resultat identique a la version d'origine.
+    mono : None (defaut, comportement d'origine), ou (j0_h, j0_l) : profil decroissant impose a partir du noeud j0 de
+    chaque fragment (None pour un fragment : pas de contrainte), c_j >= c_{j+1} pour j >= j0. Resolution par
+    changement de variable c = T z, z >= 0 (meme NNLS). sigma, residu, G0 et G restent exprimes en c.
+    gram : None (defaut : G0 = Aw Aw^T et rhs = Aw yw calcules ici), ou (G0, rhs, atc) deja calcules, avec atc(c) = Aw^T c ;
+    Aw peut alors valoir None (end_fit : G0 assemble par blocs, les colonnes de tete ne changeant pas)."""
+    if vtx is None:
+        vtx = VTX_BC
+    if gram is None:
+        nb, nr = Aw.shape
+        G0 = Aw @ Aw.T
+        rhs = Aw @ yw
+
+        def atc(cv):
+            return Aw.T @ cv
+    else:
+        G0, rhs, atc = gram
+        nb = G0.shape[0]
     if alpha2 is None:
         cn = np.diag(G0)
         good = cn > 1.0e-12 * max(cn.max(), 1.0e-300)
         alpha2 = float(np.median(cn[good])) / delta ** 2 if good.any() else 1.0
-    D = np.zeros((max(Mh - 2, 0) + max(Ml - 2, 0), nb))
+    n_vtx = (1 if (vtx and Mh >= 2) else 0) + (1 if (vtx and Ml >= 2) else 0)
+    D = np.zeros((max(Mh - 2, 0) + max(Ml - 2, 0) + n_vtx, nb))
     r = 0
     for kf, (M0, M) in enumerate(((0, Mh), (Mh, Ml))):
         d = second_diff(M)
@@ -203,6 +241,11 @@ def solve_profile_r(Aw, yw, Mh, Ml, delta, lam, alpha2=None, want_G=False, endw=
             d = d * np.where(np.arange(d.shape[0]) + 1 >= endw[1 + kf], np.sqrt(endw[0]), 1.0)[:, None]
         D[r:r + d.shape[0], M0:M0 + M] = d
         r += d.shape[0]
+    if vtx:
+        for (M0, M) in ((0, Mh), (Mh, Ml)):
+            if M >= 2:
+                D[r, M0], D[r, M0 + 1] = -2.0 * vtx, 2.0 * vtx
+                r += 1
     wreg = lam * alpha2 / delta ** 3
     G = G0 + wreg * (D.T @ D) + 1.0e-10 * np.trace(G0) / nb * np.eye(nb)
     try:
@@ -211,10 +254,22 @@ def solve_profile_r(Aw, yw, Mh, Ml, delta, lam, alpha2=None, want_G=False, endw=
         G = G + 1.0e-6 * np.trace(G0) / nb * np.eye(nb)
         Lc = np.linalg.cholesky(G)
     # min c^T G c - 2 rhs^T c  <=>  min || Lc^T c - Lc^-1 rhs ||^2
-    b = np.linalg.solve(Lc, rhs)
-    c, _ = nnls(Lc.T, b, maxiter=50 * nb)
+    if mono is None:
+        b = np.linalg.solve(Lc, rhs)
+        c, _ = nnls(Lc.T, b, maxiter=50 * nb)
+    else:
+        # decroissance imposee : c = T z, z >= 0 ; min z^T (T^T G T) z - 2 (T^T rhs)^T z
+        T = mono_matrix(Mh, Ml, mono)
+        Gz = T.T @ G @ T
+        try:
+            Lz = np.linalg.cholesky(Gz)
+        except np.linalg.LinAlgError:
+            Lz = np.linalg.cholesky(Gz + 1.0e-6 * np.trace(Gz) / nb * np.eye(nb))
+        bz = np.linalg.solve(Lz, T.T @ rhs)
+        z, _ = nnls(Lz.T, bz, maxiter=50 * nb)
+        c = T @ z
     sig = np.sqrt(np.diag(np.linalg.inv(G)))
-    resid = np.concatenate([Aw.T @ c - yw, np.sqrt(wreg) * (D @ c)])
+    resid = np.concatenate([atc(c) - yw, np.sqrt(wreg) * (D @ c)])
     if want_G:
         return c, sig, resid, alpha2, G0, G
     return c, sig, resid, alpha2
