@@ -1,7 +1,12 @@
 #include "GEFReader.h"
+#include <chrono>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
 
 GEFReader::GEFReader(const std::string& filepath, const long int maxcount, const long int skip)
-    : filepath_(filepath), maxCount_(maxcount), currentEventID_(0), endOfFile_(false) {
+    : filepath_(filepath), maxCount_(maxcount), currentEventID_(0), endOfFile_(false),
+      skip_(skip), lineNumber_(0) {
         // TODO: Ouvrir le fichier et initialiser
         fileStream_.open(filepath_,std::ios::in) ;
         if(!fileStream_) {
@@ -16,9 +21,12 @@ GEFReader::GEFReader(const std::string& filepath, const long int maxcount, const
         if (skip > 0) {
             std::cout << "Skipping " << skip << " lines..." << std::flush;
             std::string line;
-            for (long int i = 0; i < skip && std::getline(fileStream_, line); i++) {}
+            while (lineNumber_ < skip && std::getline(fileStream_, line)) lineNumber_++ ;
             std::cout << " Done." << std::endl;
         }
+        if (fileStream_.peek() == EOF)
+            throw std::runtime_error("GEFReader: rien a lire dans " + filepath_ + " apres skipgefline = " +
+                    std::to_string(skip) + " (" + std::to_string(lineNumber_) + " lignes lues)");
 
         // ===== PRÉCHARGER LE FICHIER EN CACHE =====
         //On force la mise en cache du fichier GEF
@@ -71,10 +79,13 @@ FragmentPair* GEFReader::readNextPair() {
     }
 
     std::string line;
-    if (!std::getline(fileStream_, line)) {
-        endOfFile_ = true ;
-        return nullptr;
-    }
+    do {  // on saute les lignes vides
+        if (!std::getline(fileStream_, line)) {
+            endOfFile_ = true ;
+            return nullptr;
+        }
+        lineNumber_++ ;
+    } while (line.find_first_not_of(" \t\r") == std::string::npos) ;
 
     std::istringstream iss(line);
     int A_light, Z_light, n_light;
@@ -92,7 +103,7 @@ FragmentPair* GEFReader::readNextPair() {
         >>  angle_str)) {
         //std::cerr << "\nERROR parsing GEF event " << eventNumber << "\n";
         std::cerr << "Line = [" << line << "]\n";
-        throw std::runtime_error("Invalid GEF format");
+        throw std::runtime_error("Invalid GEF format, ligne " + std::to_string(lineNumber_));
     }
     if (angle_str == "nan" || angle_str == "NaN" || angle_str == "NAN") {
         angle = std::numeric_limits<double>::quiet_NaN();
@@ -107,8 +118,9 @@ FragmentPair* GEFReader::readNextPair() {
     FragmentPair* pair = new FragmentPair(
             std::move(lightFragment),   // Transfert (move)
             std::move(heavyFragment),   // Transfert (move)
-            currentEventID_++
+            skip_ + currentEventID_   // numero dans le fichier GEF : sert de graine
             );
+    currentEventID_++ ;
     pair->setAngle(angle);
     return pair;
 

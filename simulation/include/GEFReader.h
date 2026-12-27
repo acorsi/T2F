@@ -17,11 +17,15 @@ private:
   int currentEventID_;
   bool endOfFile_;
   long int maxCount_ ;
+  long int skip_ ;        // lignes sautees au debut
+  long int lineNumber_ ;  // derniere ligne lue, pour les messages d'erreur
   
 public:
   /**
    * Constructeur
    * @param filepath Chemin vers le fichier GEF
+   * @param maxcount Nombre maximum d'evenements
+   * @param skip Lignes a sauter (exception s'il ne reste rien a lire)
    */
   explicit GEFReader(const std::string& filepath, const long int maxcount, const long int skip=0);
   

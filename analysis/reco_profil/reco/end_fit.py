@@ -14,9 +14,9 @@ R_max), puis les lignes de bord au vertex (--vtx_bc). La longueur du residu ne c
 
 Phase de fin (end_chunk, a la place de refine_geom.extend_chunk, geometrie fixee) :
   1. profil sans coupure sur la grille de base Lb (longueur recalculee avec la geometrie affinee, comme avant) :
-     alpha2 (fige ensuite) et valeur de depart de R = passage a mi-hauteur du niveau d'avant la chute
-     (niveau = noeud qui precede la plus forte pente negative apres le maximum) ; a defaut Lb - lmargin ;
-  1b. (--end_scan 1, defaut) balayage de R_depart - 0.5 a + 0.5 cm par pas de --end_scan_step (0.1 cm), fragment 0 puis 1
+     alpha2 (fige ensuite) et valeur de depart de R = derniere descente sous 10 % du maximum, avant le premier
+     noeud nul qui suit le maximum (voir start_R) ; a defaut Lb - lmargin ;
+  1b. (--end_scan 1, defaut) balayage de R_depart - 0.5 a + 0.5 cm par pas de --end_scan_step (0.25 cm), fragment 0 puis 1
      (l'autre fragment garde, via le masque) ; on part du meilleur point (le chi2 en R n'est pas convexe) ;
   zone de fin (--end_mono, 1 cm par defaut) : profil decroissant impose sur les noeuds a l >= R - end_mono
      (une remontee juste avant la chute est interdite : la charge de fin ne peut plus etre "tassee" avant R) ;
@@ -47,7 +47,8 @@ import fit_profile
 _warned = {"lef": False}
 TIMES = {"serveur": 0.0, "python": 0.0, "evaluations": 0, "requetes": 0}   # temps de la phase de fin (diagnostic)
 SCAN_HALF = 0.5      # balayage de R (--end_scan 1) : R_depart +- SCAN_HALF (cm)
-SCAN_STEP = 0.1      # pas du balayage (cm) par defaut (--end_scan_step ; 0.05 dans la version validee par end_stats)
+SCAN_STEP = 0.25     # pas du balayage (cm) par defaut (--end_scan_step)
+START_FRAC = 0.10    # depart de R : derniere descente sous START_FRAC x maximum, avant le premier zero
 
 
 def n_nodes(L, delta):
@@ -222,24 +223,18 @@ def gram_blocks(S, AwB, yw, m0, mh, ml):
 
 
 def start_R(c, delta, fallback):
-    """valeur de depart de R : passage a mi-hauteur du niveau d'avant la chute (profil sans coupure)"""
+    """valeur de depart de R, sur le profil ajuste sans coupure (c >= 0, donc zeros exacts) :
+      1. on coupe au premier noeud nul apres le maximum : tout ce qui suit est une charge parasite ;
+      2. sur ce qui reste, derniere descente sous START_FRAC x maximum : enleve la petite traine avant le zero, que le
+         chi2 ne sait pas juger (il est presque plat quand R est trop long).
+    fallback si la descente n'est pas mesurable."""
+    import refine_geom
     c = np.asarray(c, dtype=float)
-    M = len(c)
-    if M < 3 or c.max() <= 0.0:
+    if len(c) == 0 or c.max() <= 0.0:
         return fallback
-    im = int(np.argmax(c))
-    if im >= M - 2:
-        return fallback
-    drops = c[im:M - 1] - c[im + 1:M]
-    js = im + int(np.argmax(drops))                # debut de la plus forte descente
-    level = float(c[max(js - 1, im)])
-    if level <= 0.0:
-        return fallback
-    half = 0.5 * level
-    for j in range(max(js - 1, im), M - 1):
-        if c[j] >= half > c[j + 1]:
-            return (j + (c[j] - half) / (c[j] - c[j + 1])) * delta
-    return fallback
+    n_keep = refine_geom.end_cut(c)[0]
+    r0 = refine_geom.end_pos(c[:n_keep + 1], delta, START_FRAC)      # + 1 : le noeud nul, s'il existe
+    return r0 if np.isfinite(r0) else fallback
 
 
 def end_chunk(ctx, chunk, lam, a):

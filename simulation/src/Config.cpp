@@ -11,7 +11,9 @@ Config readConfig(const std::string& filename)
 
   static const std::unordered_set<std::string> known = {
     "sequential", "parallel", "skipgefline", "events",
-    "elossmodel", "elosstreat", "stepsize", "pressure", "evgenerator"};
+    "elossmodel", "elosstreat", "stepsize", "pressure", "temperature",
+    "evgenerator", "seed",
+    "straggling_model", "yang_constants", "straggling_factor"};
   
   std::ifstream fin(filename);
 
@@ -24,8 +26,10 @@ Config readConfig(const std::string& filename)
 
   int lineNo=0 ;
   std::string line;
+  std::string text;
   while (std::getline(fin, line)) {
     ++lineNo;
+    text += line + "\n";
     
     // Supprime les lignes vides
     if (line.empty())
@@ -56,6 +60,7 @@ Config readConfig(const std::string& filename)
   }
 
   Config cfg;
+  cfg.text = text;
   
   if (values.count("sequential"))
         cfg.sequential = (values["sequential"] == "yes");
@@ -83,6 +88,34 @@ Config readConfig(const std::string& filename)
 
     if (values.count("pressure"))
         cfg.pressure = std::stod(values["pressure"]);
+    else
+        throw std::runtime_error("Config: clef 'pressure' manquante (mbar)");
+
+    if (values.count("temperature"))
+        cfg.temperature = std::stod(values["temperature"]);
+    else
+        throw std::runtime_error("Config: clef 'temperature' manquante (degres C)");
+
+    if (values.count("seed")) {
+        long long seed = std::stoll(values["seed"]);
+        if (seed < 0 || seed > 4294967295LL)
+            throw std::runtime_error("Config: seed doit etre entre 0 et 4294967295");
+        cfg.seed = (unsigned int)seed;
+    }
+
+    if (values.count("straggling_model"))
+        cfg.straggling_model = values["straggling_model"];
+
+    if (values.count("yang_constants"))
+        cfg.yang_constants = values["yang_constants"];
+
+    if (values.count("straggling_factor"))
+        cfg.straggling_factor = std::stod(values["straggling_factor"]);
+
+    if (!(cfg.pressure > 0))
+        throw std::runtime_error("Config: pressure doit etre > 0 (mbar)");
+    if (!(cfg.temperature > -273.15))
+        throw std::runtime_error("Config: temperature doit etre > -273.15 (degres C)");
 
     return cfg;
 }

@@ -1,6 +1,9 @@
 #include "TraceSimulator.h"
 #include <memory>
 #include <random>
+#include <cmath>
+#include <stdexcept>
+#include <string>
 
 TraceSimulator::TraceSimulator (Material* material, 
                                DeDx_REAL* energyLossCalc,
@@ -12,7 +15,11 @@ TraceSimulator::TraceSimulator (Material* material,
     energyLossCalc_ = std::unique_ptr<DeDx_REAL>(energyLossCalc);
     stragglingAndNoiseCalc_ = std::unique_ptr<IStragglingAndNoiseCalculator>(stragglingCalc) ;
 
-
+    // Arrondi au plus proche : la division peut donner 28.999999 au lieu de 29
+    nSubSteps_ = (int)std::floor(stepSize_/ELEMENTAL_STEP + 0.5) ;
+    if (nSubSteps_ < 1 || std::fabs(nSubSteps_*ELEMENTAL_STEP - stepSize_) > 1e-6)
+      throw std::runtime_error("stepsize = " + std::to_string(stepSize_) +
+			       " mm doit etre un multiple de " + std::to_string(ELEMENTAL_STEP) + " mm") ;
 }
 
 std::tuple<std::vector<double>, std::vector<double>, double, std::vector<double>> TraceSimulator::simulate(const Fragment& fragment) const {
@@ -26,8 +33,8 @@ std::tuple<std::vector<double>, std::vector<double>, double, std::vector<double>
   
   Particle particle(static_cast<double>(Z), static_cast<double>(A), initialEnergy);
   double currentEnergy = initialEnergy;
-  double elementalStep=0.04 ; //en mm
-  int NStep = stepSize_/elementalStep ;
+  const double elementalStep = ELEMENTAL_STEP ; //en mm
+  const int NStep = nSubSteps_ ;
   
   energyLossCalc_->initParticle(&particle) ;
   PHDCalc_->initParticle(&particle);
@@ -40,7 +47,7 @@ std::tuple<std::vector<double>, std::vector<double>, double, std::vector<double>
     const double phdBefore = PHDCalc_->computePHD(&particle, *material_);
     
     //On fait des pas de 40 microns pour calculer la perte d'énergie sur épaisseur totale stepSize_
-    //Attention si stepSize_ pas multiple de elementalStep => pas géré.
+    //stepSize_ est un multiple de elementalStep (verifie dans le constructeur).
     double dEdx=0 ;
     double DeltaX=0 ;
     double energyLastStep=currentEnergy;
@@ -67,11 +74,11 @@ std::tuple<std::vector<double>, std::vector<double>, double, std::vector<double>
       //      double factor = uniform_(rng_)*2.;
 
       double factor=1. ;
-      double Strag = stragglingAndNoiseCalc_->computeStraggling(&particle, elementalStep,3*factor) ;
+      double Strag = stragglingAndNoiseCalc_->computeStraggling(&particle, elementalStep,factor) ;
       currentEnergy -= dEdx + Strag ;
       if(currentEnergy<0) { currentEnergy = 0; break;} 
       while(currentEnergy>=energyPrev) { //On empêche que la particule gagne de l'énergie...
-	Strag = stragglingAndNoiseCalc_->computeStraggling(&particle, elementalStep,3*factor) ;
+	Strag = stragglingAndNoiseCalc_->computeStraggling(&particle, elementalStep,factor) ;
 	currentEnergy = energyPrev -dEdx -Strag;
       }
 

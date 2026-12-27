@@ -26,7 +26,7 @@ jamais l'influencer (section « Labels de simulation »).
 
 Cœur de la chaîne : `t2f_io`, `reco_dir`, `reco_split`, `rings`, `view_fit` (réponse électronique et modèle de bruit),
 `view_pads`, `fit_profile`, `refine_geom`, `whiten_fast`, `jac_fast`, `end_fit` (fin en marche), `prod_refine`
-(production), `prod_io`, `merge_prod`, `cfg_from_h5`.
+(production), `prod_io`, `missing_slices` (tranches à calculer), `merge_prod`, `cfg_from_h5`.
 Outils : `view_list`, `viz_summary`, `view_profile` (visualisation), `compare_prod` (comparaison de deux productions,
 avec la vérité), `diag_band`, `diag_couronnes` (diagnostics), `end_stats` (statistique de la fin et de la forme du profil,
 version d'origine contre fin en marche, avec la vérité), `test_end` (contrôles du serveur `profile_basis_end`),
@@ -41,7 +41,8 @@ Le serveur calcule la réponse à chaque chapeau avec la même chaîne que `./pr
 `drift` (`pad_geometry`, `weighting_potential`, `psi_builder`, `psi_table`, `noise` et leurs en-têtes) : aucune copie.
 `PadPlane::project_hats` (balayage rapide de tous les chapeaux) fait partie de `drift/src/pad_geometry.cpp`.
 Le cfg de la simulation n'est pas copié non plus : `reco/cfg_from_h5.py` le reconstruit depuis le h5 traité
-(attribut `config_text` de `/metadata`), ce qui garantit que serveur et données ont la même configuration.
+(attribut `config_text` de `/metadata`), ce qui garantit que serveur et données ont la même configuration (modèle
+d'inter-pad `inter_pad_model` compris). `table_R` y est fixé à la valeur déjà choisie par `drift`.
 
 Le contrat entre les deux projets est le h5 de `drift`. La reconstruction ne lit que `/metadata`, `/pads`, `/event_id`
 et `/P/{pid, pk0, pnt, pqn, phase}` (voir `docs/T2F_chaine_reco_reference.md`). Pour les labels (après la
@@ -94,8 +95,9 @@ Modèle (`reco/end_fit.py`, phase qui remplace la rallonge, géométrie fixée) 
 - la pénalité de courbure ne traverse jamais la marche (lissage uniforme : `--lam_end_fac` n'est pas utilisé) ;
 - profil décroissant imposé sur le dernier centimètre avant R (`--end_mono 1.0`) : interdit la remontée juste avant la
   chute (reparamétrisation c = T z, z >= 0, même solveur NNLS) ;
-- départ de R : passage à mi-hauteur du niveau d'avant la chute sur un profil sans coupure ; balayage de R de -0.5 à
-  +0.5 cm (`--end_scan_step`, 0.1 cm), puis Levenberg-Marquardt sur (R_0, R_1) ; σ_R tiré de (J^T J)^-1 (le profil est
+- départ de R, sur un profil sans coupure : coupe au premier nœud nul après le maximum, puis dernière descente sous 10 %
+  du maximum (le chi2 est presque plat quand R est trop long : le départ doit être bon) ; balayage de R de -0.5 à
+  +0.5 cm (`--end_scan_step`, 0.25 cm), puis Levenberg-Marquardt sur (R_0, R_1) ; σ_R tiré de (J^T J)^-1 (le profil est
   réajusté à chaque évaluation) ;
 - bord réfléchi au vertex (`--vtx_bc 1`) : nœud fantôme c[-1] = c[1], soit une ligne 2 (c[1] - c[0]) de même poids que
   les autres lignes de courbure (pente nulle en l = 0) ; s'applique au profil final, pas à l'ajustement de la géométrie.
@@ -108,17 +110,18 @@ Options (communes, `refine_geom.add_common_args`) et valeurs par défaut :
 | `--vtx_bc` | 1 | bord réfléchi au vertex (0 : bord libre d'origine) ; `refine_geom.py` garde 0 |
 | `--end_mono` | 1.0 | longueur (cm) de la zone décroissante avant R (0 : sans) |
 | `--end_lam_fac` | 1 | facteur de la pénalité de courbure dans cette zone (0.3 testé : moins bon) |
-| `--end_scan` / `--end_scan_step` | 1 / 0.1 | balayage de R et son pas (cm) ; 0.05 donne des résultats équivalents, avec 1.6 fois plus d'évaluations |
+| `--end_scan` / `--end_scan_step` | 1 / 0.25 | balayage de R et son pas (cm) |
 | `--end_fd`, `--end_iter`, `--end_maxstep` | 0.01, 8, 0.1 | différences finies, itérations et pas maximal (cm) de l'ajustement de R |
 | `--end_tail` | 1 | seuls les chapeaux de fin sont recalculés pendant l'ajustement de R (format `#fast 3`, résultat identique bit à bit) |
 | `--end_gram` | 1 | G0 = Aw Aw^T assemblé par blocs (bloc des chapeaux de tête calculé une fois ; identique aux arrondis près) |
 
-Sortie (`reco/prod_io.py`) : champs `R`, `R_sig` (n, 2) et `n_iter_R` (n) ; NaN / 0 en version d'origine. `end_pos10`,
+Sortie (`reco/prod_io.py`) : champs `R`, `R_sig` (n, 2) et `n_iter_R` (n) ; NaN / 0 en version d'origine. `end_bad` (n) = 1
+si la fin en marche dégrade le chi2 (`chi2_prof - chi2_geom > 0.05`) : R probablement faux. `end_pos10`,
 `end_pos25` sont mesurés sur le profil coupé en R. Le dernier nœud sauvé peut être au-delà de R : il fixe seulement la pente
 entre le nœud précédent et R. `dL = max(0, R - L_base)` ; `not_contained` = R a atteint sa borne haute (L_base +
-`ext_max`) ; `tail_ratio`, `tail_sigma` = NaN. Les options sont enregistrées dans les attributs (`version` = `prod_refine 4`,
+`ext_max`) ; `tail_ratio`, `tail_sigma` = NaN. Les options sont enregistrées dans les attributs (`version` = `prod_refine 5`,
 `end_fit`, `vtx_bc`, `end_mono`, `end_scan`, `end_scan_step`, `end_lam_fac`, `end_gram`).
-**Ne pas fusionner des tranches `prod_refine 3` et `prod_refine 4`** (champs différents).
+`merge_prod.py` refuse de fusionner des versions ou des réglages différents.
 
 Validation (simulation, 300 évènements, 598 fragments, même géométrie pour toutes les versions, `reco/end_stats.py`) :
 
@@ -163,22 +166,24 @@ les pads « H seul » doivent être dans le demi-plan attribué à H, les pads �
 
 ## Utilisation sur le cluster (Slurm)
 
-    bash slurm/submit_prod.sh FICHIER.h5 DOSSIER_SORTIE N_EVENEMENTS [SLICE=2000] [MAXPAR=150]
-    python3 reco/merge_prod.py DOSSIER_SORTIE N_EVENEMENTS [SLICE=2000]
+    bash slurm/submit_prod.sh FICHIER.h5 DOSSIER_SORTIE [SLICE=300] [MAXPAR=100]
+    python3 reco/merge_prod.py DOSSIER_SORTIE [--out fichier.h5] [--partial]
 
-`submit_prod.sh` reconstruit le cfg depuis le h5 et ne soumet que les tranches manquantes. Variable d'environnement
-`PRARGS` : options supplémentaires passées à `prod_refine.py`. `task_prod.sh` doit appeler `../build/profile_basis_end`
-(la fin en marche est le défaut) ; `--delta 0.192` y est passé directement.
+`submit_prod.sh` lit le nombre d'évènements dans le h5, reconstruit le cfg et ne soumet que les tranches manquantes.
+Variables d'environnement : `PRARGS` (options supplémentaires de `prod_refine.py`), `NEV` (seulement les NEV premiers
+évènements). Plusieurs fichiers de `drift` (`_000.h5`, `_001.h5`...) : un appel par fichier, dans le même dossier de sortie.
+Chaque appel est un job array séparé, avec sa propre limite `MAXPAR`.
 
-Production fin en marche (décembre 2026, 200 000 évènements) : `SLICE=300`, `MAXPAR=100`, limite de temps `-t 01:00:00`
-dans `submit_prod.sh`. Une tranche de 300 évènements prend environ 6.5 min sur un nœud peu chargé, et jusqu'à 30 min sur
-des nœuds pleins (partie Python limitée par la mémoire partagée) ; avec 20 min de limite, la plupart des tâches ont été
-coupées. Les limites courtes sont servies plus vite : ajuster `SLICE` pour des tâches de 5 à 10 min. `MaxArraySize` vaut
-1001 : au plus 1001 tranches (numéros 0 à 1000) par soumission.
-**Ne jamais changer `SLICE` dans un dossier de sortie qui contient déjà des tranches** : `s_k_prod.h5` contient les
-évènements k × SLICE à k × SLICE + SLICE - 1, les tranches faites seraient prises pour d'autres évènements.
-Fusion : passer le même `SLICE` à `merge_prod.py` (sinon 2000 par défaut : fusion partielle sans erreur), par exemple
-`python3 reco/merge_prod.py DOSSIER_SORTIE 200000 300`. La fusion écrase le fichier de sortie (`--out` pour un autre nom).
+Les tranches s'appellent `slices/s_<premier évènement>_prod.h5` (numéro global, comme `/event_id`). Chacune contient
+l'intervalle traité (`first_event`, `last_event`, évènements écartés compris). `merge_prod.py` s'en sert pour vérifier
+qu'il n'y a ni trou, ni recouvrement, ni fin manquante, et que les réglages et la configuration de `drift` sont les mêmes
+partout. `--partial` accepte un résultat incomplet. Si les tranches viennent de plusieurs fichiers de `drift`,
+`event_index` vaut `event_id` dans le fichier fusionné.
+
+Une tranche de 300 évènements prenait environ 6.5 min sur un nœud peu chargé et jusqu'à 30 min sur des nœuds pleins
+(avant les réglages de `prod_refine 5`). Les limites courtes sont servies plus vite : ajuster `SLICE` pour des tâches de
+5 à 10 min. `MaxArraySize` vaut 1001 : au plus 1001 tranches par soumission. `SLICE` ne peut pas changer dans un dossier
+qui contient déjà des tranches du même fichier (arrêt avec un message).
 Numpy doit tourner sur un seul thread (variables `OMP_NUM_THREADS=1` etc. de `task_prod.sh`) ; à la main sur un nœud,
 les exporter aussi.
 Détails d'exploitation, environnement et performances : `docs/T2F_fast_basis_resume.md`

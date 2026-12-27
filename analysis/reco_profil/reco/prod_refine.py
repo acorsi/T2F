@@ -13,7 +13,7 @@ avec lissage relache en fin de trace), mais :
     maximum) ; n_nodes = noeuds sauves ; n_grid, n_cut, n_pos_cut, end_pos10, end_pos25 en plus (voir prod_io.py) ;
   - le profil final est celui de la derniere evaluation de la phase de rallonge (meme geometrie, meme longueurs, meme lissage,
     meme penalite : le resultat serait identique s'il etait recalcule) : pas de calcul supplementaire ;
-  - fin en marche (--end_fit 1, serveur profile_basis_end ; version de sortie "prod_refine 4") : la phase de rallonge est
+  - fin en marche (--end_fit 1, serveur profile_basis_end ; depuis "prod_refine 4") : la phase de rallonge est
     remplacee par end_fit.end_chunk (fin de la charge R ajustee par fragment, decroissance imposee sur --end_mono cm avant R,
     balayage de R, seuls les chapeaux de fin recalcules) ; R, R_sig et n_iter_R sont ajoutes a la sortie ; end_pos10/25 sont
     mesures sur le profil coupe en R. --vtx_bc 1 : bord reflechi au vertex (profil final). Sans ces options : comportement
@@ -25,7 +25,7 @@ Convention de fragment : 0 = demi-plan y > y_plane, 1 = demi-plan y < y_plane (a
 Usage :
     python3 prod_refine.py sortie.h5 --exe ../build/profile_basis_end --cfg ../drift.cfg [--start 0] [--n 1000000]
             [--lam 1e-5] [--chunk 10] [--out prod] [options de refine_geom.py : --delta, --lam_geom, --lam_end_fac, ...]
-Sorties : <out>_prod.h5 (contenu : voir prod_io.py) et <out>_skipped.csv (evenement, raison de l'ecart).
+Sorties : <out>_prod.h5 (contenu : voir prod_io.py) et <out>_skipped.csv (indice dans le fichier, event_id, raison).
 Necessite le serveur profile_basis_fast. Fichiers dans le meme dossier : fit_profile.py, refine_geom.py, view_fit.py,
 view_pads.py, reco_dir.py, reco_split.py, rings.py, t2f_io.py, whiten_fast.py, jac_fast.py, prod_io.py.
 Variables d'environnement : WHITEN_FAST=0 / JAC_FAST=0 pour desactiver les accelerations (JAC_FAST=0 : serveur ordinaire).
@@ -256,7 +256,8 @@ class Collector:
                           e10, e25, ncut, (mh, ml), npos)
                          + lab[:4]
                          + ((list(S["R"]), list(S["R_sig"]), int(S["nit_R"])) if Rs is not None
-                            else ([np.nan, np.nan], [np.nan, np.nan], 0)))
+                            else ([np.nan, np.nan], [np.nan, np.nan], 0))
+                         + (1 if float(r[:S["nr"]] @ r[:S["nr"]]) / S["nr"] - S["chi2d1"] > prod_io.END_BAD_DCHI2 else 0,))
         self.val.append(np.concatenate(vals))
         self.sig.append(np.concatenate(sigs))
 
@@ -300,17 +301,25 @@ def main():
     if "/event_id" not in f:
         sys.exit("[prod_refine] /event_id absent du fichier")
     i1 = min(env.N, a.start + a.n)
+    if a.start < 0 or a.start >= i1:
+        sys.exit("[prod_refine] rien a traiter : --start %d, --n %d, fichier de %d evenements" % (a.start, a.n, env.N))
+    src_first, src_last, n_input = prod_io.source_range(f)
     print("[prod_refine] %s : evenements %d a %d | lam_geom = %g, lam = %g, lissage de fin x %g sur %.2f cm"
           % (a.h5file, a.start, i1 - 1, a.lam_geom, a.lam, a.lam_end_fac, a.lam_end_zone))
     attrs = {"delta": a.delta, "lam": a.lam, "lam_geom": a.lam_geom, "lam_end_fac": a.lam_end_fac,
              "lam_end_zone": a.lam_end_zone, "y_plane": a.y_plane, "ext_step": a.ext_step, "ext_max": a.ext_max,
              "convention": "fragment 0 : demi-plan y > y_plane ; fragment 1 : demi-plan y < y_plane ; aucune identite H/L",
-             "source": a.h5file, "start": a.start, "version": "prod_refine 4",
+             "source": a.h5file, "start": a.start, "version": "prod_refine 5",
              "end_fit": a.end_fit, "vtx_bc": a.vtx_bc, "end_mono": a.end_mono, "end_scan": a.end_scan,
              "end_lam_fac": a.end_lam_fac, "end_scan_step": a.end_scan_step, "end_gram": a.end_gram,
              "truncation": "profil sauve jusqu'au dernier noeud positif : coupe au premier noeud <= 0 apres le maximum ; "
                            "n_nodes = noeuds sauves, n_grid = noeuds de la grille ajustee, n_cut = n_grid - n_nodes",
              "labels": "frag_Z, frag_A, frag_KE_true : verite de simulation ajoutee apres la reconstruction (H et L affectes aux fragments 0/1 par recouvrement entre pads touches par la trace vraie et pads de chaque demi-plan) ; -1 si absente"}
+    # intervalle traite, en numeros globaux (evenements ecartes compris) : utilise par merge_prod.py
+    attrs.update({"first_event": src_first + a.start, "last_event": src_first + i1 - 1,
+                  "source_first": src_first, "source_last": src_last, "drift_md5": prod_io.config_md5(env.at)})
+    if n_input is not None:
+        attrs["n_events_input"] = n_input
     # prefixe des fichiers d'echange (requete/reponse)
     if a.tmpdir:
         if not os.path.isdir(a.tmpdir):
@@ -374,13 +383,16 @@ def main():
                 pass
 
     d = coll.arrays()
+    attrs["n_written"], attrs["n_skipped"] = len(d["event_index"]), len(skipped)
+    if attrs["n_written"] + attrs["n_skipped"] != i1 - a.start:
+        sys.exit("[prod_refine] %d ecrits + %d ecartes, %d attendus : bug" % (attrs["n_written"], attrs["n_skipped"], i1 - a.start))
+    with open(a.out + "_skipped.csv", "w") as g:
+        g.write("event,event_id,reason\n")
+        for i, why in skipped:
+            g.write("%d,%d,%s\n" % (i, src_first + i, why.replace(",", ";")))
     # ecriture sous un nom provisoire puis renommage : un fichier _prod.h5 existant est donc toujours complet
     prod_io.write_file(a.out + "_prod.h5.part", d, attrs)
     os.rename(a.out + "_prod.h5.part", a.out + "_prod.h5")
-    with open(a.out + "_skipped.csv", "w") as g:
-        g.write("event,reason\n")
-        for i, why in skipped:
-            g.write("%d,%s\n" % (i, why.replace(",", ";")))
     n = len(d["event_index"])
     print("[prod_refine] labels de verite : %d evenements etiquetes ; affectations a egalite : %d (doit rester 0)"
           % (int((d["frag_Z"][:, 0] >= 0).sum()), coll.n_tie))
@@ -396,6 +408,7 @@ def main():
                   "iterations de R : mediane %d" % (float(np.nanmedian(d["R_sig"])), int((d["R_sig"] > 0.15).sum()),
                                                      d["R_sig"].size, int(d["not_contained"].sum()),
                                                      int(np.median(d["n_iter_R"]))))
+            print("[prod_refine] fin qui degrade le chi2 (end_bad) : %d evenements sur %d" % (int(d["end_bad"].sum()), n))
             print(end_fit.times_line())
         print("[prod_refine] troncature de fin : noeuds coupes par fragment : moyenne %.2f, max %d ; "
               "fragments avec des noeuds > 0 coupes (artefacts) : %d / %d ; end_pos10 non mesurable : %d"

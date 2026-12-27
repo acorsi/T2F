@@ -4,11 +4,14 @@
 #include "IDataReader.h"
 #include "IDataWriter.h"
 #include "TraceSimulator.h"
+#include "Straggling.h"
 //#include "ITraceProcessor.h"
 #include "FragmentPair.h"
 #include <vector>
 #include <memory>
 #include <functional>
+#include <filesystem>
+#include <string>
 
 /**
  * Pipeline de simulation complet.
@@ -31,6 +34,8 @@ private:
   bool enableParallel_;
   int numThreads_;
   std::string elosstreat_;
+  StragglingOptions stragglingOptions_;
+  unsigned int seed_;
   /**
    * Traite une paire de fragments
    */
@@ -43,17 +48,21 @@ public:
    * @param writer Écrivain de données (ex: HDF5Writer)
    * @param traceSimulator Simulateur de traces
    * @param processor Processeur de traces (ex: DenoisingPipeline)
+   * @param seed Graine du run
    */
   SimulationPipeline(IDataReader* reader,
 		     IDataWriter* writer,
 		     TraceSimulator* traceSimulator,
-		     const std::string& elosstreat
+		     const std::string& elosstreat,
+		     const StragglingOptions& stragglingOptions,
+		     unsigned int seed
              /*ITraceProcessor* processor*/);
   
   /**
    * Exécute le pipeline complet
+   * @return nombre d'événements écrits
    */
-  void run(const std::filesystem::path &ELossPath);
+  int run(const std::filesystem::path &ELossPath);
   
   /**
    * Active/désactive la parallélisation

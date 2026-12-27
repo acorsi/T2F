@@ -1,7 +1,8 @@
 #include "SimulationPipeline.h"
 #include <cstddef>
 #include <iostream>
-#include "StragglingBohr.h"
+#include <stdexcept>
+#include "Straggling.h"
 #include "Material.h"
 //#include "DeDx_LG.h"
 #include "DeDx_REAL.h"
@@ -13,9 +14,12 @@ SimulationPipeline::SimulationPipeline(IDataReader* reader,
                                        IDataWriter* writer,
                                        TraceSimulator* traceSimulator,
                                        //ITraceProcessor* processor
-                                       const std::string& elosstreat
+                                       const std::string& elosstreat,
+                                       const StragglingOptions& stragglingOptions,
+                                       unsigned int seed
                                        )
-  : enableParallel_(false), numThreads_(-1), elosstreat_(elosstreat){
+  : enableParallel_(false), numThreads_(-1), elosstreat_(elosstreat),
+    stragglingOptions_(stragglingOptions), seed_(seed) {
   reader_ = std::unique_ptr<IDataReader>(reader);
   writer_ = std::unique_ptr<IDataWriter>(writer);
   traceSimulator_ = std::unique_ptr<TraceSimulator>(traceSimulator);
@@ -23,7 +27,7 @@ SimulationPipeline::SimulationPipeline(IDataReader* reader,
   
 }
 
-void SimulationPipeline::run(const std::filesystem::path &ELossPath) {
+int SimulationPipeline::run(const std::filesystem::path &ELossPath) {
   std::cout << std::endl << "Pipeline running ..." << std::endl;
   int LoopCount = 0;
   const size_t BATCH_SIZE = 10000;
@@ -56,9 +60,9 @@ void SimulationPipeline::run(const std::filesystem::path &ELossPath) {
 	dedx = new DeDx_REAL(ELossPath,*mat);
       }*/
 	  dedx = new DeDx_REAL(ELossPath,*mat,elosstreat_) ;
-      StragglingBohr *stragglingbohr = new StragglingBohr(*mat) ;
+      Straggling *straggling = new Straggling(*mat, stragglingOptions_) ;
       localSimulators.emplace_back(
-				   new TraceSimulator(mat, dedx, stragglingbohr, traceSimulator_->getStepSize(),
+				   new TraceSimulator(mat, dedx, straggling, traceSimulator_->getStepSize(),
                                    new PHD(traceSimulator_->getPHDCalculator()->getTablesDirectory(), *mat, elosstreat_))
 				  );
       
@@ -70,11 +74,19 @@ void SimulationPipeline::run(const std::filesystem::path &ELossPath) {
 
   std::cout <<std::endl ; 
   
-  while (reader_->hasNext()) {
+  // Erreurs gardees en memoire, pour s'arreter proprement (h5 ferme et lisible)
+  std::string readError;
+  std::string simError;
+
+  while (readError.empty() && reader_->hasNext()) {
     batch.clear();
-    for (size_t i = 0; i < BATCH_SIZE && reader_->hasNext(); i++) {
-      FragmentPair* pair = reader_->readNextPair();
-      if (pair) batch.push_back(pair);
+    try {
+      for (size_t i = 0; i < BATCH_SIZE && reader_->hasNext(); i++) {
+        FragmentPair* pair = reader_->readNextPair();
+        if (pair) batch.push_back(pair);
+      }
+    } catch (const std::exception& e) {
+      readError = e.what();  // les evenements deja lus sont quand meme traites et ecrits
     }
     
     if (batch.empty()) break;
@@ -89,7 +101,13 @@ void SimulationPipeline::run(const std::filesystem::path &ELossPath) {
         
 #pragma omp for schedule(dynamic)
 	for (size_t i = 0; i < batch.size(); i++) {
-	  processFragmentPairWithSimulator(batch[i], mySimulator/*, myProcessor*/);
+	  // Une exception ne doit pas sortir d'une boucle OpenMP (arret brutal, h5 illisible)
+	  try {
+	    processFragmentPairWithSimulator(batch[i], mySimulator/*, myProcessor*/);
+	  } catch (const std::exception& e) {
+#pragma omp critical
+	    simError = "evenement GEF " + std::to_string(batch[i]->getEventID()) + " : " + e.what();
+	  }
 	}
       }
     } else {
@@ -98,6 +116,11 @@ void SimulationPipeline::run(const std::filesystem::path &ELossPath) {
       }
     }
     
+    if (!simError.empty()) {
+      for (auto* pair : batch) delete pair;
+      throw std::runtime_error(simError + " (" + std::to_string(LoopCount) + " evenements ecrits)");
+    }
+
     // Écrire le batch
     for (auto* pair : batch) {
       writer_->writeFragmentPair(*pair, ++LoopCount);
@@ -106,6 +129,10 @@ void SimulationPipeline::run(const std::filesystem::path &ELossPath) {
     }
     
   }
+
+  if (!readError.empty())
+    throw std::runtime_error(readError + " (" + std::to_string(LoopCount) + " evenements ecrits)");
+  return LoopCount;
 }
 
 void SimulationPipeline::setParallel(bool enable, int numThreads) {
@@ -114,6 +141,7 @@ void SimulationPipeline::setParallel(bool enable, int numThreads) {
 }
 
 void SimulationPipeline::processFragmentPairWithSimulator(FragmentPair* pair, TraceSimulator* simulator) {
+  simulator->seedEvent(seed_, pair->getEventID());
   for (int i = 0; i < 2; i++) {
     Fragment& frag = (i == 0) ? pair->getLightFragment() 
       : pair->getHeavyFragment();

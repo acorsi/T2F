@@ -4,6 +4,13 @@ evgenerator gef #gef, cgmf
 events 1000000
 elossmodel G4 #G4 LG SRIM
 elosstreat native #native svd
-stepsize 0.48
-pressure 300
-skipgefline 000000 #1000000 #skip 1e6 gef lines to differentiate target from source
+stepsize 0.48 #mm, multiple de 0.04
+pressure 300 #mbar
+temperature 20 #degres C ; avec la pression, fixe la densite du P10
+skipgefline 3000000 #1000000 #skip 1e6 gef lines to differentiate target from source
+
+seed 0 #graine du straggling ; 0 = tiree au hasard (elle est ecrite dans le h5)
+
+straggling_model yang #yang bohr_legacy bohr
+yang_constants molecular # molecular atomic
+straggling_factor 1.25 #constante multiplicative pour le sigma straggling

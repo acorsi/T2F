@@ -23,6 +23,9 @@ public:
     explicit H5Writer(const std::string& filepath, hsize_t n_events);
     ~H5Writer();
 
+    // Ferme le fichier ; exception si la fermeture echoue (disque plein...)
+    void close();
+
     H5Writer(const H5Writer&)            = delete;
     H5Writer& operator=(const H5Writer&) = delete;
     H5Writer(H5Writer&&) noexcept;

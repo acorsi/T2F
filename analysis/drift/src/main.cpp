@@ -25,7 +25,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <iostream>
+#include <iomanip>
 #include <fstream>
 #include <numeric>
 #include <chrono>
@@ -43,6 +45,55 @@ std::vector<double> merge_trace(const std::vector<double>& raw, int n_merge) {
         merged[i] = std::accumulate(raw.begin() + start, raw.begin() + end, 0.0);
     }
     return merged;
+}
+
+// --- Fichiers de sortie ---
+static bool file_exists(const std::string& path) {
+    struct stat st;
+    return stat(path.c_str(), &st) == 0;
+}
+
+// vrai si les deux chemins designent le meme fichier existant
+static bool same_file(const std::string& a, const std::string& b) {
+    struct stat sa, sb;
+    if (stat(a.c_str(), &sa) != 0 || stat(b.c_str(), &sb) != 0) return false;
+    return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+}
+
+// dossier d'un chemin ("." s'il n'y en a pas)
+static std::string dir_of(const std::string& path) {
+    const size_t s = path.find_last_of('/');
+    if (s == std::string::npos) return ".";
+    return (s == 0) ? "/" : path.substr(0, s);
+}
+
+// nom de la tranche : sortie.h5 -> sortie_003.h5
+static std::string slice_path(const std::string& path, long index) {
+    char num[32];
+    std::snprintf(num, sizeof(num), "_%03ld", index);
+    const size_t n = path.size();
+    if (n > 3 && path.substr(n - 3) == ".h5") return path.substr(0, n - 3) + num + ".h5";
+    return path + num;
+}
+
+// Attribut numerique de /metadata du fichier T2F ; faux s'il est absent (ancien fichier)
+static bool read_t2f_attribute(const H5Reader& reader, const std::string& name, double& value) {
+    try { value = reader.read_attribute<double>("/metadata", name); }
+    catch (const std::exception&) { return false; }
+    return true;
+}
+
+// Remplace chaque trace dE par l'energie d'ionisation dE - PHD (MeV), pas par pas.
+// Le PHD est borne entre 0 et dE : pas d'ionisation negative en fin de trace.
+// Renvoie l'indice du premier evenement ou dE et PHD n'ont pas la meme longueur, -1 si tout va bien.
+static long subtract_phd(std::vector<std::vector<double> >& trace,
+                         const std::vector<std::vector<double> >& phd) {
+    for (size_t i = 0; i < trace.size(); ++i) {
+        if (phd[i].size() != trace[i].size()) return (long)i;
+        for (size_t k = 0; k < trace[i].size(); ++k)
+            trace[i][k] -= std::max(0.0, std::min(phd[i][k], trace[i][k]));
+    }
+    return -1;
 }
 
 static uint64_t mix_seed(uint64_t base, uint64_t idx) {
@@ -91,12 +142,15 @@ static void titre(const char* t) {
 struct RunParams {
     std::string in_path;
     std::string out_path;
-    int    n_events;          // 0 = tous
+    int    n_events;          // 0 = tous (a partir de first_event)
+    int    first_event;       // premier evenement traite (indice dans le fichier d'entree)
+    int    events_per_file;   // 0 : un seul fichier de sortie ; sinon tranches sortie_000.h5, sortie_001.h5...
     int    n_threads;
     int    chunk_size;
     int    base_seed;
     int    frag_mask;         // 3 = H et L, 1 = H seul, 2 = L seul
     double step_size_target;  // cm
+    int    phd_enable;        // 1 : dE = energie d'ionisation (raw_trace - phd_trace) ; 0 : dE = raw_trace
 
     // --- bruit electronique et lecture (voir noise.hpp, readout.hpp) ---
     int         noise_enable;       // 0 : meme chaine sans bruit ni seuil de lecture ; 1 : avec bruit
@@ -136,11 +190,14 @@ static void read_config(ConfigFile& c, RunParams& R, DetectorConfig& cfg, PadPla
 
     // --- execution ---
     R.n_events         = c.get_int   ("n_events",         0);
+    R.first_event      = c.get_int   ("first_event",      0);
+    R.events_per_file  = c.get_int   ("events_per_file",  0);
     R.n_threads        = c.get_int   ("n_threads",        8);
     R.chunk_size       = c.get_int   ("chunk_size",       20000);
     R.base_seed        = c.get_int   ("base_seed",        42);
     R.frag_mask        = c.get_int   ("frag_mask",        3);
     R.step_size_target = c.get_double("step_size_target", 0.05);
+    R.phd_enable       = c.get_int   ("phd_enable",       0);
 
     // --- lecture (sur le signal vrai, en electrons par bin) ---
     // Seule la polarite positive est lue (la charge collectee est positive) : il n'y a plus de
@@ -241,9 +298,14 @@ static void read_config(ConfigFile& c, RunParams& R, DetectorConfig& cfg, PadPla
     if (to.step_out < 0.0 || to.r_src < 0.0 || to.m_cells < 0)
                                                  throw std::runtime_error("table_step_out, table_r_src, table_m_cells doivent etre >= 0");
     if (R.n_events < 0)                          throw std::runtime_error("n_events doit etre >= 0");
+    if (R.first_event < 0)                       throw std::runtime_error("first_event doit etre >= 0");
+    if (R.events_per_file < 0)                   throw std::runtime_error("events_per_file doit etre >= 0");
+    if (R.events_per_file > 0 && R.first_event % R.events_per_file != 0)
+                                                 throw std::runtime_error("first_event doit etre un multiple de events_per_file");
     if (R.n_threads < 1)                         throw std::runtime_error("n_threads doit etre >= 1");
     if (R.chunk_size < 1)                        throw std::runtime_error("chunk_size doit etre >= 1");
     if (R.frag_mask < 0 || R.frag_mask > 3)      throw std::runtime_error("frag_mask doit etre 0, 1, 2 ou 3");
+    if (R.phd_enable != 0 && R.phd_enable != 1)  throw std::runtime_error("phd_enable doit etre 0 ou 1");
     if (R.step_size_target <= 0.0)               throw std::runtime_error("step_size_target doit etre > 0");
     if (cfg.dkg <= 0.0 || cfg.dga <= 0.0)        throw std::runtime_error("dkg et dga doivent etre > 0");
     if (cfg.ve_kg <= 0.0 || cfg.ve_ga <= 0.0)    throw std::runtime_error("ve_kg et ve_ga doivent etre > 0");
@@ -307,7 +369,7 @@ static void read_config(ConfigFile& c, RunParams& R, DetectorConfig& cfg, PadPla
     if (R.ghost_calib_trials < 100)              throw std::runtime_error("ghost_calib_trials doit etre >= 100");
 }
 
-int main(int argc, char* argv[]) {
+static int run(int argc, char* argv[]) {
   // Usage : process fichier.cfg [cle=valeur ...]
   //   Tous les parametres sont dans le fichier d'input (voir t2f.cfg).
   //   Les arguments cle=valeur surchargent le fichier, par exemple :
@@ -353,9 +415,45 @@ int main(int argc, char* argv[]) {
     // --- Lecture metadata ---
     H5Reader reader(in_path);
     const hsize_t N_total = reader.size("/H/KE");
+    const bool phd_on = (R.phd_enable == 1);
+    if (phd_on && (!reader.exists("/H/phd_trace") || !reader.exists("/L/phd_trace"))) {
+        std::cerr << "Erreur : phd_enable = 1, mais " << in_path << " ne contient pas /H/phd_trace et /L/phd_trace\n";
+        return 1;
+    }
     const double step_size_in = reader.read_attribute<double>("/metadata", "step_size") / 10.0;
 
-    const hsize_t N = (R.n_events > 0) ? std::min((hsize_t)R.n_events, N_total) : N_total;
+    // evenements traites : [ev_first, ev_end[, indices dans le fichier d'entree
+    const hsize_t ev_first = (hsize_t)R.first_event;
+    if (ev_first >= N_total) {
+        std::cerr << "Erreur : first_event = " << ev_first << ", mais " << in_path << " contient " << N_total << " evenements\n";
+        return 1;
+    }
+    const hsize_t ev_end = (R.n_events > 0) ? std::min(ev_first + (hsize_t)R.n_events, N_total) : N_total;
+    const hsize_t N      = ev_end - ev_first;
+
+    // tranches de sortie : la tranche k contient les evenements k * n_slice ... (k + 1) * n_slice - 1
+    const bool    sliced  = (R.events_per_file > 0);
+    const hsize_t n_slice = sliced ? (hsize_t)R.events_per_file : N;
+
+    // controles des fichiers de sortie, avant le calcul de la table
+    struct stat st_dir;
+    if (stat(dir_of(out_path).c_str(), &st_dir) != 0 || !S_ISDIR(st_dir.st_mode)) {
+        std::cerr << "Erreur : le dossier de sortie n'existe pas : " << dir_of(out_path) << "\n";
+        return 1;
+    }
+    for (hsize_t s0 = ev_first; s0 < ev_end; s0 += n_slice) {
+        const std::string name = sliced ? slice_path(out_path, (long)(s0 / n_slice)) : out_path;
+        if (same_file(name, in_path)) {
+            std::cerr << "Erreur : le fichier de sortie est le fichier d'entree : " << name << "\n";
+            return 1;
+        }
+        // une tranche d'un run precedent pourrait etre prise pour une tranche de celui-ci
+        if (sliced && file_exists(name)) {
+            std::cerr << "Erreur : la tranche existe deja : " << name << "\n"
+                      << "         La deplacer ou l'effacer, ou changer output_file.\n";
+            return 1;
+        }
+    }
 
     const double step_size_target = R.step_size_target;
     const int    n_merge          = std::max(1, (int)(step_size_target / step_size_in));
@@ -367,6 +465,28 @@ int main(int argc, char* argv[]) {
     std::cout << "  n_merge           = " << n_merge             << "\n";
     std::cout << "  step_size_eff     = " << step_size_eff * 10  << " mm\n";
     std::cout << "  evenements a traiter = " << N                << "\n";
+    std::cout << "  phd_enable        = " << R.phd_enable
+              << (phd_on ? " (dE = raw_trace - phd_trace)" : " (dE = raw_trace, PHD ignore)") << "\n";
+
+    if (sliced)
+        std::cout << "  events_per_file   = " << n_slice << " (tranches " << ev_first / n_slice << " a " << (ev_end - 1) / n_slice << ")\n";
+    std::cout << "  first_event       = " << ev_first << "\n";
+
+    // conditions de gaz de T2F : recopiees dans les metadonnees, sans effet sur le calcul
+    const int   n_t2f = 4;
+    const char* t2f_name[n_t2f] = { "pressure_mbar", "temperature_C", "density_g_cm3", "seed" };
+    double      t2f_value[n_t2f];
+    bool        t2f_ok[n_t2f];
+    titre("Gaz");
+    std::cout << "  traces (T2F)      :";
+    for (int a = 0; a < n_t2f; ++a) {
+        t2f_ok[a] = read_t2f_attribute(reader, t2f_name[a], t2f_value[a]);
+        std::cout << " " << t2f_name[a] << " = ";
+        if (t2f_ok[a]) std::cout << std::setprecision(10) << t2f_value[a] << std::setprecision(6);
+        else           std::cout << "absent";
+    }
+    std::cout << "\n  derive (.cfg)     : ve_kg = " << cfg.ve_kg << ", ve_ga = " << cfg.ve_ga << " cm/ns ; DT_kg = " << cfg.DT_kg
+              << ", DT_ga = " << cfg.DT_ga << ", DL_kg = " << cfg.DL_kg << ", DL_ga = " << cfg.DL_ga << " cm/sqrt(cm)\n";
 
     cfg.step_size = step_size_eff;
     titre("Preselection des pads");
@@ -601,8 +721,32 @@ int main(int argc, char* argv[]) {
     std::cout << "  geometrie des pads ecrite dans my_pad.txt ("
               << plane.pads().size() << " pads)\n\n";
     
+    std::vector<Processor> procs;
+    procs.reserve(nthreads);
+    for (int t = 0; t < nthreads; ++t)
+        procs.emplace_back(cfg, base_seed + t);
+
+    const int n_bins = cfg.n_bins() ;
+    std::vector<std::vector<std::vector<double>>> qt_bufs(
+        nthreads,
+        std::vector<std::vector<double>>(plane.pads().size(),
+                                         std::vector<double>(n_bins, 0.0)));
+
+    long n_cathode_total = 0;      // traces (fragments) qui depassent la cathode (z < 0)
+    long n_grid_total    = 0;      // traces (fragments) coupees a la grille (z >= dkg)
+
+    // ===== Boucle sur les fichiers de sortie (un seul si events_per_file = 0) =====
+    // Chaque fichier est ecrit sous le nom <sortie>.part, puis renomme une fois ferme :
+    // un fichier .h5 present est donc toujours complet.
+    for (hsize_t slice_first = ev_first; slice_first < ev_end; slice_first += n_slice) {
+    const hsize_t     slice_end   = std::min(slice_first + n_slice, ev_end);
+    const hsize_t     slice_n     = slice_end - slice_first;
+    const long        slice_index = sliced ? (long)(slice_first / n_slice) : 0;
+    const std::string final_path  = sliced ? slice_path(out_path, slice_index) : out_path;
+    const std::string part_path   = final_path + ".part";
+
     // --- Préparation fichier de sortie ---
-    H5Writer writer(out_path, N);
+    H5Writer writer(part_path, slice_n);
 
     std::time_t t = std::time(nullptr);
     char tbuf[32];
@@ -619,8 +763,19 @@ int main(int argc, char* argv[]) {
     writer.write_attribute<double>("/metadata", "step_size_in",  step_size_in);
     writer.write_attribute<double>("/metadata", "step_size_eff", step_size_eff);
     writer.write_attribute<int>   ("/metadata", "n_merge",       n_merge);
-    writer.write_attribute<int>   ("/metadata", "n_events",      (int)N);
+    writer.write_attribute<int>   ("/metadata", "n_events",      (int)slice_n);      // dans ce fichier
+    writer.write_attribute<int>   ("/metadata", "first_event",   (int)slice_first);  // /event_id du premier
+    writer.write_attribute<int>   ("/metadata", "slice_index",   slice_index);
+    writer.write_attribute<int>   ("/metadata", "events_per_file", R.events_per_file);
+    writer.write_attribute<int>   ("/metadata", "n_events_input", (int)N_total);     // dans le fichier T2F
+    for (int a = 0; a < n_t2f; ++a)
+        if (t2f_ok[a]) writer.write_attribute<double>("/metadata", std::string("t2f_") + t2f_name[a], t2f_value[a]);
     writer.write_attribute<int>   ("/metadata", "frag_mask",       frag_mask);
+
+    writer.write_attribute<int>   ("/metadata", "phd_enable",      R.phd_enable);
+    writer.write_attribute_string("/metadata", "dE_description",
+        phd_on ? "dE = energie d'ionisation par voxel (MeV) = raw_trace - phd_trace ; PHD total du fragment = KE - somme(dE)"
+               : "dE = energie totale deposee par voxel (MeV) = raw_trace ; PHD non applique");
 
     writer.write_attribute<double>("/metadata", "dkg",           cfg.dkg);
     writer.write_attribute<double>("/metadata", "dga",           cfg.dga);
@@ -812,22 +967,10 @@ int main(int argc, char* argv[]) {
     writer.add_vlen_dataset<int32_t>("/P/pnt");
     writer.add_vlen_dataset<float>  ("/P/pqn");
 
-    std::vector<Processor> procs;
-    procs.reserve(nthreads);
-    for (int t = 0; t < nthreads; ++t)
-        procs.emplace_back(cfg, base_seed + t);
-
-    const int n_bins = cfg.n_bins() ;
-    std::vector<std::vector<std::vector<double>>> qt_bufs(
-        nthreads,
-        std::vector<std::vector<double>>(plane.pads().size(),
-                                         std::vector<double>(n_bins, 0.0)));
-
-    long n_cathode_total = 0;      // traces (fragments) qui depassent la cathode (z < 0)
-    long n_grid_total    = 0;      // traces (fragments) coupees a la grille (z >= dkg)
-
-    for (hsize_t start = 0; start < N; start += chunk_size) {
-        hsize_t count = std::min(chunk_size, N - start);
+    // start : indice dans le fichier d'entree (graines, event_id) ; pos : position dans le fichier de sortie
+    for (hsize_t start = slice_first; start < slice_end; start += chunk_size) {
+        const hsize_t count = std::min(chunk_size, slice_end - start);
+        const hsize_t pos   = start - slice_first;
 
         auto t0 = std::chrono::steady_clock::now();
 
@@ -839,7 +982,25 @@ int main(int argc, char* argv[]) {
         auto L_KE = reader.read_chunk<double>("/L/KE", start, count);        
         auto H_trace = reader.read_vlen_chunk("/H/raw_trace", start, count);
         auto L_trace = reader.read_vlen_chunk("/L/raw_trace", start, count);
+        if (phd_on) {
+            const long bad_H = subtract_phd(H_trace, reader.read_vlen_chunk("/H/phd_trace", start, count));
+            const long bad_L = subtract_phd(L_trace, reader.read_vlen_chunk("/L/phd_trace", start, count));
+            if (bad_H >= 0 || bad_L >= 0) {
+                std::cerr << "Erreur : phd_trace et raw_trace de longueurs differentes, evenement "
+                          << (long)start + (bad_H >= 0 ? bad_H : bad_L) << "\n";
+                return 1;
+            }
+        }
         auto ev_angle_in = reader.read_chunk<double>("/event/angle", start, count);
+
+        // angle entre H et L : en radians, entre 0 et pi (petite tolerance d'arrondi) ; nan refuse
+        for (hsize_t i = 0; i < count; ++i) {
+            if (!(ev_angle_in[i] >= 0.0 && ev_angle_in[i] <= M_PI + 1.0e-3)) {
+                std::cerr << "Erreur : /event/angle = " << ev_angle_in[i] << " pour l'evenement " << start + i
+                          << " : il doit etre en radians, entre 0 et pi\n";
+                return 1;
+            }
+        }
 
         auto t1 = std::chrono::steady_clock::now();
 
@@ -952,34 +1113,34 @@ int main(int argc, char* argv[]) {
                       << n_grid << " trace(s) coupee(s) a la grille (z >= dkg ; voxels suivants ignores)" << coul(C_FIN) << "\n";
         }
 
-        writer.write_chunk<float> ("/vertex/x", V_x, start);
-        writer.write_chunk<float> ("/vertex/y", V_y, start);
-        writer.write_chunk<float> ("/vertex/z", V_z, start);
-        writer.write_chunk<float>("/event/angle", ev_angle, start);
+        writer.write_chunk<float> ("/vertex/x", V_x, pos);
+        writer.write_chunk<float> ("/vertex/y", V_y, pos);
+        writer.write_chunk<float> ("/vertex/z", V_z, pos);
+        writer.write_chunk<float>("/event/angle", ev_angle, pos);
         
-	writer.write_chunk<int32_t>("/H/Z", H_Z, start);        
-	writer.write_chunk<int32_t>("/H/A", H_A, start);        
-	writer.write_chunk<float>("/H/KE", H_KEf, start);
-        writer.write_chunk<float> ("/H/theta", H_theta, start);
-        writer.write_chunk<float> ("/H/phi",   H_phi,   start);
-	timed_vlen<float> (writer, "/H/dE",  H_dE,  start);
+	writer.write_chunk<int32_t>("/H/Z", H_Z, pos);        
+	writer.write_chunk<int32_t>("/H/A", H_A, pos);        
+	writer.write_chunk<float>("/H/KE", H_KEf, pos);
+        writer.write_chunk<float> ("/H/theta", H_theta, pos);
+        writer.write_chunk<float> ("/H/phi",   H_phi,   pos);
+	timed_vlen<float> (writer, "/H/dE",  H_dE,  pos);
 
-	writer.write_chunk<int32_t>("/L/Z", L_Z, start);        
-	writer.write_chunk<int32_t>("/L/A", L_A, start);        
-	writer.write_chunk<float>("/L/KE", L_KEf, start);        
-        writer.write_chunk<float> ("/L/theta", L_theta, start);
-        writer.write_chunk<float> ("/L/phi",   L_phi,   start);
-        timed_vlen<float>(writer, "/L/dE",  L_dE,  start);
+	writer.write_chunk<int32_t>("/L/Z", L_Z, pos);        
+	writer.write_chunk<int32_t>("/L/A", L_A, pos);        
+	writer.write_chunk<float>("/L/KE", L_KEf, pos);        
+        writer.write_chunk<float> ("/L/theta", L_theta, pos);
+        writer.write_chunk<float> ("/L/phi",   L_phi,   pos);
+        timed_vlen<float>(writer, "/L/dE",  L_dE,  pos);
 	
-        writer.write_chunk<int32_t>("/event_id",   P_event_id, start);
-        writer.write_chunk<int32_t>("/P/phase",    P_phase,    start);
-        writer.write_chunk<int32_t>("/P/n_ghost",  P_nghost,   start);
-        timed_vlen<int32_t>(writer, "/P/pid",   P_pid,   start);
-        timed_vlen<float>  (writer, "/P/pq",    P_pq,    start);
-        timed_vlen<int32_t>(writer, "/P/pflag", P_pflag, start);
-        timed_vlen<int32_t>(writer, "/P/pk0",   P_pk0,   start);
-        timed_vlen<int32_t>(writer, "/P/pnt",   P_pnt,   start);
-        timed_vlen<float>  (writer, "/P/pqn",   P_pqn,   start);
+        writer.write_chunk<int32_t>("/event_id",   P_event_id, pos);
+        writer.write_chunk<int32_t>("/P/phase",    P_phase,    pos);
+        writer.write_chunk<int32_t>("/P/n_ghost",  P_nghost,   pos);
+        timed_vlen<int32_t>(writer, "/P/pid",   P_pid,   pos);
+        timed_vlen<float>  (writer, "/P/pq",    P_pq,    pos);
+        timed_vlen<int32_t>(writer, "/P/pflag", P_pflag, pos);
+        timed_vlen<int32_t>(writer, "/P/pk0",   P_pk0,   pos);
+        timed_vlen<int32_t>(writer, "/P/pnt",   P_pnt,   pos);
+        timed_vlen<float>  (writer, "/P/pqn",   P_pqn,   pos);
 
         auto t3 = std::chrono::steady_clock::now();
 
@@ -991,8 +1152,15 @@ int main(int argc, char* argv[]) {
                   << "read=" << dt_read << "s  "
                   << "proc=" << dt_proc << "s  "
                   << "write=" << dt_write << "s  "
-                  << "(" << start + count << "/" << N << ")\n";
+                  << "(" << start + count - ev_first << "/" << N << ")\n";
     }
+
+    writer.close();
+    if (std::rename(part_path.c_str(), final_path.c_str()) != 0)
+        throw std::runtime_error("impossible de renommer " + part_path + " en " + final_path);
+    std::cout << coul(C_OK) << "Fichier complet : " << final_path << coul(C_FIN) << "  (evenements " << slice_first << " a "
+              << slice_end - 1 << ")\n" << std::flush;
+    }  // fin de la boucle sur les fichiers de sortie
 
 
 #ifdef T2F_PROF
@@ -1065,6 +1233,16 @@ int main(int argc, char* argv[]) {
     for (std::map<std::string,double>::const_iterator it = g_wt.begin(); it != g_wt.end(); ++it)
       std::cout << "write " << it->first << " : " << it->second << " s\n";
     
-    std::cout << "\nTerminé → " << out_path << "\n";
+    std::cout << "\nTerminé → " << (sliced ? slice_path(out_path, (long)(ev_first / n_slice)) + " ... " : std::string())
+              << (sliced ? slice_path(out_path, (long)((ev_end - 1) / n_slice)) : out_path) << "\n";
     return 0;
+}
+
+int main(int argc, char* argv[]) {
+    try {
+        return run(argc, argv);
+    } catch (const std::exception& e) {
+        std::cerr << "\nErreur : " << e.what() << "\n";
+        return 1;
+    }
 }

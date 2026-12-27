@@ -20,6 +20,15 @@ H5Writer::~H5Writer() {
         H5Fclose(m_file_id);
 }
 
+void H5Writer::close() {
+    if (m_file_id < 0) return;
+    const herr_t flushed = H5Fflush(m_file_id, H5F_SCOPE_LOCAL);
+    const herr_t closed  = H5Fclose(m_file_id);
+    m_file_id = -1;
+    if (flushed < 0 || closed < 0)
+        throw std::runtime_error("H5Writer::close : fermeture du fichier echouee (disque plein ?)");
+}
+
 H5Writer::H5Writer(H5Writer&& other) noexcept
     : m_file_id(other.m_file_id), m_n_events(other.m_n_events)
 {

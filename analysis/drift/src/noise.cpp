@@ -121,22 +121,21 @@ void NoiseModel::add_filtered_noise(GaussRng& rng, std::vector<double>& out, dou
     if (m_sig_par > 0.0) {
         std::vector<double> g(ng);
         for (int i = 0; i < ng; ++i) g[i] = rng.normal();
-        for (int k = 0; k < n; ++k) {
-            double s = 0.0;
-            for (int j = 0; j < L; ++j) s += m_th[j] * g[k - j + L];
-            out[k] += s;
-        }
+        // boucle sur j a l'exterieur : la boucle sur k est alors vectorisee par le compilateur
+        std::vector<double> s(n, 0.0);
+        for (int j = 0; j < L; ++j)
+            for (int k = 0; k < n; ++k) s[k] += m_th[j] * g[k - j + L];
+        for (int k = 0; k < n; ++k) out[k] += s[k];
     }
     // serie : bruit blanc sur la charge cumulee c[i] ; courant = c[i] - c[i-1] ;
     // sortie = somme_j h[j] (c[k-j] - c[k-j-1]) = somme_j (h[j] - h[j-1]) c[k-j]
     if (m_sig_ser > 0.0) {
         std::vector<double> g(ng);
         for (int i = 0; i < ng; ++i) g[i] = rng.normal();
-        for (int k = 0; k < n; ++k) {
-            double s = 0.0;
-            for (int j = 0; j <= L; ++j) s += m_thd[j] * g[k - j + L];
-            out[k] += ser_scale * s;
-        }
+        std::vector<double> s(n, 0.0);
+        for (int j = 0; j <= L; ++j)
+            for (int k = 0; k < n; ++k) s[k] += m_thd[j] * g[k - j + L];
+        for (int k = 0; k < n; ++k) out[k] += ser_scale * s[k];
     }
 }
 

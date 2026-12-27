@@ -31,6 +31,7 @@ Contenu d'un fichier (n evenements ; fragment 0 = demi-plan y > y_plane, fragmen
   R, R_sig (n,2)       fin en marche (--end_fit 1) : fin de la charge (cm, depuis le vertex, le long de la trace) et son
                        ecart-type ; NaN en mode d'origine
   n_iter_R (n)         iterations de l'ajustement de R (0 en mode d'origine)
+  end_bad (n)          1 = la fin en marche degrade le chi2 (chi2_prof - chi2_geom > END_BAD_DCHI2) : R probablement faux
   prof_off (n+1)       prof_val[prof_off[e] : prof_off[e+1]] = noeuds du fragment 0 puis du fragment 1 de l'evenement e
   prof_val, prof_sig   dE/dx aux noeuds (e-/cm, comme le serveur) et ecart-type (non contraint)
                        noeud m a l = m * delta depuis le vertex.
@@ -42,24 +43,34 @@ Fin en marche (version "prod_refine 4", --end_fit 1) : le profil vaut l'interpol
 au-dela ; le dernier noeud sauve peut etre au-dela de R (il fixe seulement la pente entre le noeud precedent et R).
 end_pos10 / end_pos25 sont alors mesures sur ce profil coupe en R. dL = max(0, R - L_base) ; not_contained = R a atteint
 sa borne haute (L_base + ext_max) ; tail_ratio, tail_sigma = NaN (le test de queue n'a plus de sens).
+Version "prod_refine 5" : nouveau depart de R (end_fit.start_R), champ end_bad, et attributs d'intervalle :
+  first_event, last_event   evenements traites (numeros globaux = /event_id), ecartes compris
+  n_written, n_skipped      evenements ecrits et ecartes ; leur somme = last_event - first_event + 1
+  source_first, source_last evenements contenus dans le fichier de drift traite ; n_events_input : dans le fichier T2F
+  drift_md5                 empreinte de la configuration de drift (voir config_md5)
+Dans un fichier fusionne a partir de plusieurs fichiers de drift, event_index vaut event_id (attribut event_index_global = 1).
 Les fichiers "prod_refine 3" n'ont pas R, R_sig, n_iter_R : ne pas les fusionner avec des fichiers "prod_refine 4".
 Attributs : delta (cm), lam, lam_end_fac, lam_end_zone, y_plane, convention, version, truncation, end_fit, vtx_bc,
 end_mono, end_scan, end_lam_fac.
 """
+import hashlib
+
 import h5py
 import numpy as np
 
 PER_EVENT = ["event_index", "event_id", "vertex", "u0", "u1", "params", "chi2_start", "chi2_geom", "chi2_prof",
              "n_iter", "L_base", "dL", "not_contained", "tail_ratio", "tail_sigma", "n_nodes",
              "end_pos10", "end_pos25", "n_cut", "n_grid", "n_pos_cut",
-             "frag_Z", "frag_A", "frag_KE_true", "label_cos", "R", "R_sig", "n_iter_R"]
+             "frag_Z", "frag_A", "frag_KE_true", "label_cos", "R", "R_sig", "n_iter_R", "end_bad"]
 SHAPES = {"event_index": (), "event_id": (), "vertex": (3,), "u0": (3,), "u1": (3,), "params": (6,), "chi2_start": (),
           "chi2_geom": (), "chi2_prof": (), "n_iter": (), "L_base": (2,), "dL": (2,), "not_contained": (2,),
           "tail_ratio": (2,), "tail_sigma": (2,), "n_nodes": (2,),
           "end_pos10": (2,), "end_pos25": (2,), "n_cut": (2,), "n_grid": (2,), "n_pos_cut": (2,),
-          "frag_Z": (2,), "frag_A": (2,), "frag_KE_true": (2,), "label_cos": (2,), "R": (2,), "R_sig": (2,), "n_iter_R": ()}
+          "frag_Z": (2,), "frag_A": (2,), "frag_KE_true": (2,), "label_cos": (2,), "R": (2,), "R_sig": (2,), "n_iter_R": (), "end_bad": ()}
 DTYPES = {"event_index": "i8", "event_id": "i8", "n_iter": "i4", "not_contained": "i1", "n_nodes": "i4",
-          "n_cut": "i4", "n_grid": "i4", "n_pos_cut": "i4", "frag_Z": "i4", "frag_A": "i4", "n_iter_R": "i4"}
+          "n_cut": "i4", "n_grid": "i4", "n_pos_cut": "i4", "frag_Z": "i4", "frag_A": "i4", "n_iter_R": "i4", "end_bad": "i1"}
+
+END_BAD_DCHI2 = 0.05   # end_bad = 1 si chi2_prof - chi2_geom depasse cette valeur
 
 
 def empty_arrays():
@@ -80,7 +91,40 @@ def write_file(path, d, attrs):
             f.attrs[k] = v
 
 
-def merge_files(out, files):
+# cles du .cfg de drift qui peuvent changer d'une tranche a l'autre sans changer la physique
+CFG_FREE = ("input_file", "output_file", "n_events", "first_event", "events_per_file", "n_threads", "chunk_size")
+
+
+def config_md5(at):
+    """empreinte de la configuration de drift (attributs de /metadata) : config_text sans commentaires ni CFG_FREE,
+    plus les conditions de T2F (t2f_*). Deux tranches fusionnables ont la meme."""
+    txt = at["config_text"] if "config_text" in at else ""
+    txt = txt.decode() if isinstance(txt, bytes) else str(txt)
+    keys = {}
+    for ln in txt.split("\n"):
+        ln = ln.split("#", 1)[0]
+        if "=" in ln:
+            k, v = [s.strip() for s in ln.split("=", 1)]
+            if k not in CFG_FREE:
+                keys[k] = v
+    for k in at:
+        if k.startswith("t2f_"):
+            keys[k] = repr(float(at[k]))
+    return hashlib.md5("\n".join("%s=%s" % (k, keys[k]) for k in sorted(keys)).encode()).hexdigest()
+
+
+def source_range(f):
+    """(premier, dernier) evenement global contenus dans un fichier de drift ouvert, et nombre d'evenements du fichier T2F
+    (None si inconnu : fichier de drift anterieur aux tranches)"""
+    at = f["/metadata"].attrs
+    ids = f["/event_id"]
+    first, last = int(ids[0]), int(ids[ids.shape[0] - 1])
+    if last - first + 1 != ids.shape[0]:
+        raise ValueError("/event_id n'est pas une suite continue")
+    return first, last, (int(at["n_events_input"]) if "n_events_input" in at else None)
+
+
+def merge_files(out, files, extra=None, global_index=False):
     """concatene des fichiers de tranche (dans l'ordre donne) ; renvoie le nombre d'evenements"""
     parts = []
     attrs = None
@@ -89,6 +133,7 @@ def merge_files(out, files):
             if attrs is None:
                 attrs = dict((k, f.attrs[k]) for k in f.attrs)
             parts.append(dict((k, np.array(f[k])) for k in f.keys()))
+            parts[-1]["_at"] = dict((k, f.attrs[k]) for k in f.attrs)
     d = empty_arrays()
     if parts:
         for k in PER_EVENT + ["prof_val", "prof_sig"]:
@@ -98,5 +143,16 @@ def merge_files(out, files):
             offs.append(p["prof_off"][1:] + base)
             base += int(p["prof_off"][-1])
         d["prof_off"] = np.concatenate(offs)
-    write_file(out, d, attrs if attrs is not None else {})
+    attrs = {} if attrs is None else attrs
+    if "first_event" in attrs:                     # intervalle du fichier fusionne (sinon : anciens fichiers)
+        attrs["first_event"] = min(p["_at"]["first_event"] for p in parts)
+        attrs["last_event"] = max(p["_at"]["last_event"] for p in parts)
+        attrs["n_written"] = len(d["event_index"])
+        attrs["n_skipped"] = sum(int(p["_at"]["n_skipped"]) for p in parts)
+        attrs.pop("start", None)
+    if global_index:
+        d["event_index"] = d["event_id"].copy()
+        attrs["event_index_global"] = 1
+    attrs.update(extra or {})
+    write_file(out, d, attrs)
     return len(d["event_index"])

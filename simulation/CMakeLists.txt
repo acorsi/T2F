@@ -98,7 +98,7 @@ set(PHYSICS_SOURCES
     src/Material.cpp
     src/DeDx_REAL.cpp
     src/PHD.cpp
-    src/StragglingBohr.cpp
+    src/Straggling.cpp
     src/TraceSimulator.cpp
 )
 

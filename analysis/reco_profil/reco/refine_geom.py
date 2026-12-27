@@ -476,7 +476,7 @@ def add_common_args(p):
     p.add_argument("--lam_geom", type=float, default=1.0e-4, help="lissage pendant l'ajustement de la geometrie")
     p.add_argument("--free", type=str, default="x,z,a0,m0,a1,m1", help="parametres libres, parmi " + ",".join(PNAMES))
     p.add_argument("--max_iter", type=int, default=8)
-    p.add_argument("--tol", type=float, default=1.0e-4, help="arret : diminution relative du residu < tol")
+    p.add_argument("--tol", type=float, default=1.0e-3, help="arret : diminution relative du residu < tol")
     p.add_argument("--lmargin", type=float, default=0.5)
     p.add_argument("--k_end", type=float, default=3.0)
     p.add_argument("--axis_dist", type=float, default=1.5)
@@ -539,15 +539,14 @@ def add_common_args(p):
     p.add_argument("--end_fd", type=float, default=0.01, help="fin en marche : pas des differences finies sur R (cm)")
     p.add_argument("--end_iter", type=int, default=8, help="fin en marche : iterations de Levenberg-Marquardt sur R")
     p.add_argument("--end_maxstep", type=float, default=0.1, help="fin en marche : pas maximal de R par iteration (cm)")
-    p.add_argument("--end_scan_step", type=float, default=0.1,
-                   help="fin en marche : pas du balayage de R (cm), de R_depart - 0.5 a + 0.5 cm (defaut 0.1 ; 0.05 = "
-                        "version validee par end_stats, deux fois plus d'evaluations)")
+    p.add_argument("--end_scan_step", type=float, default=0.25,
+                   help="fin en marche : pas du balayage de R (cm), de R_depart - 0.5 a + 0.5 cm (defaut 0.25)")
     p.add_argument("--end_gram", type=int, default=1,
                    help="fin en marche : 1 (defaut) = G0 assemble par blocs (colonnes de tete calculees une fois, resultat "
                         "identique aux arrondis pres) ; 0 = G0 recalcule en entier a chaque evaluation")
     p.add_argument("--end_scan", type=int, default=1,
                    help="fin en marche : 1 (defaut) = balayage de R avant Levenberg-Marquardt (R_depart -0.5 a +0.5 cm, "
-                        "pas 0.05 cm, un fragment a la fois) ; 0 = depart direct")
+                        "pas --end_scan_step, un fragment a la fois) ; 0 = depart direct")
     p.add_argument("--end_mono", type=float, default=1.0,
                    help="fin en marche : profil decroissant impose sur cette longueur (cm) avant R (defaut 1.0) ; 0 = sans")
     p.add_argument("--end_tail", type=int, default=1,

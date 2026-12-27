@@ -8,9 +8,11 @@ commande) dans /metadata, attribut config_text. Ce script :
   1. relit ce texte ;
   2. si une cle est definie plusieurs fois, ne garde que la derniere definition (celle qui a gagne :
      ConfigFile refuse les cles en double), les autres sont mises en commentaire ;
-  3. ecrit le .cfg, SANS rien changer d'autre : c'est exactement la configuration de la simulation
+  3. fixe table_R a la valeur choisie par drift (attribut table_R de /metadata) et table_tau_tol = 0 : la recherche
+     automatique, deja faite par drift, n'est pas refaite a chaque tache (meme table, demarrage plus rapide) ;
+  4. ecrit le .cfg, SANS rien changer d'autre : c'est exactement la configuration de la simulation
      qui a produit les donnees, donc le serveur profile_basis_fast calcule avec la meme physique.
-  4. controle (avertissement seulement) que quelques attributs de /metadata valent la meme chose que
+  5. controle (avertissement seulement) que quelques attributs de /metadata valent la meme chose que
      la cle du meme nom dans le cfg.
 
 Usage :
@@ -47,10 +49,14 @@ def parse_key(line):
     return key.strip(), val.strip()
 
 
-def build_cfg(config_text, h5name):
+def build_cfg(config_text, h5name, table_R=None):
     lines = config_text.split("\n")
     if lines and lines[-1] == "":
         lines.pop()
+    if table_R is not None:
+        # pas de table deja choisi (et controle) par drift : le serveur n'a pas a refaire cette recherche
+        lines += ["# table_R de /metadata (choisi par drift) ; la recherche automatique n'est pas refaite",
+                  "table_R = %d" % table_R, "table_tau_tol = 0"]
 
     # derniere definition de chaque cle = celle qui gagne
     last = {}
@@ -105,8 +111,9 @@ def main():
         for k in CHECK_KEYS:
             if k in attrs:
                 meta[k] = attrs[k]
+        table_R = int(attrs["table_R"]) if "table_R" in attrs else None
 
-    cfg_text, values, n_dup = build_cfg(text, h5name)
+    cfg_text, values, n_dup = build_cfg(text, h5name, table_R)
 
     n_warn = 0
     for k in CHECK_KEYS:

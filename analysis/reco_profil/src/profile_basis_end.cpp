@@ -508,6 +508,9 @@ int main(int argc, char* argv[])
         topt.tau_dmin     = conf.get_double("table_tau_dmin", 2.0);
         topt.tau_Rref     = conf.get_int   ("table_tau_Rref", 12);
         topt.ignore       = conf.get_string("ignore",         "");
+        topt.inter_pad_model = conf.get_int("inter_pad_model", 0);     // meme defaut que drift
+        if (topt.inter_pad_model != 0 && topt.inter_pad_model != 1)
+            throw std::runtime_error("inter_pad_model doit etre 0 ou 1");
 
         if (preamp_response != "test_gauss" && preamp_response != "minos")
             throw std::runtime_error("preamp_response doit valoir test_gauss ou minos");
@@ -566,6 +569,7 @@ int main(int argc, char* argv[])
     const NoiseModel& noise = *noise_ptr;
     std::cout << "reponse : " << response->name() << " : " << response->describe() << "\n";
 
+    std::cout << "inter-pad : " << inter_pad_text(D.tp) << "\n";
     PadPlane plane(pParam, cfg, D.tp, D.reach_cm);
 
     if (!serve)
