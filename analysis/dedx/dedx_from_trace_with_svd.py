@@ -28,12 +28,12 @@ from scipy.interpolate import make_smoothing_spline, CubicSpline
 # Paramètres globaux
 # ══════════════════════════════════════════════════════════════════════════════
 
-INPUT_FILE    = "../../simulation_output/T2F_G4_native.h5"
-OUTPUT_DIR    = "../../dedx_from_data/G4"
+INPUT_FILE    = "../../simulation_output/T2F_gef_G4_native_yang_molecular.h5"
+OUTPUT_DIR    = "../../dedx_from_data/G4_Yang"
 DIAG_DIR      = "diag"
-PDF_OUT       = "results.pdf"
+PDF_OUT       = "results_yang.pdf"
 
-KEEP_PROB      = 0.30
+KEEP_PROB      = 0.10
 RANDOM_SEED    = 42
 MAX_BINS       = 50
 KEA_BIN_WIDTH  = 0.005
