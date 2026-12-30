@@ -27,8 +27,8 @@ if torch.cuda.is_available():
     torch.cuda.manual_seed_all(SEED)
 
 # ── Config ────────────────────────────────────────────────────────────────────
-H5_SOURCE  = '../../simulation_output/T2F_gef_G4_svd.h5'
-H5_TARGET  = '../../simulation_output/T2F_gef_G4_native.h5'
+H5_SOURCE  = '../../simulation_output/T2F_gef_G4_Yang_svd_yang_molecular.h5'
+H5_TARGET  = '../../simulation_output/T2F_gef_G4_native_yang_molecular.h5'
 OUT_PDF    = 'explore_dann_ae_final_phd.pdf'
 OUT_MODEL  = 'dann_ae_final_phd_model.pt'
 
